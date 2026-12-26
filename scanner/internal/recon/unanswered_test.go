@@ -122,7 +122,7 @@ func TestDialIsRefusedOnlyWhenEveryAddressRefuses(t *testing.T) {
 		ips  []net.IP
 		want bool
 	}{
-		"refused":                  {[]net.IP{refuses}, true},
+		"refused":                   {[]net.IP{refuses}, true},
 		"unreachable, then refused": {[]net.IP{unreachable, refuses}, false},
 	} {
 		_, err := NewDialFunc(addresses{ips: tc.ips}, DialOptions{AllowPrivateIPs: true})(context.Background(), "tcp", "example.com:1")

@@ -263,18 +263,18 @@ func TestForbiddenNeedsASiteThatCanSayNotFound(t *testing.T) {
 		check string
 		want  string
 	}{
-		"only dotfiles are denied":        {site{"/": home, "/.env": forbidden}, status(404), env, passes},
-		"every path but the home page":    {site{"/": home}, forbidden, env, inconclusive},
-		"the home page is still judged":   {site{"/": home}, forbidden, csp, fails},
-		"every path, the home page too":   {site{}, forbidden, env, inconclusive},
+		"only dotfiles are denied":         {site{"/": home, "/.env": forbidden}, status(404), env, passes},
+		"every path but the home page":     {site{"/": home}, forbidden, env, inconclusive},
+		"the home page is still judged":    {site{"/": home}, forbidden, csp, fails},
+		"every path, the home page too":    {site{}, forbidden, env, inconclusive},
 		"a denied home page is not judged": {site{}, forbidden, csp, inconclusive},
-		"a public file among the denied":  {site{"/": home, "/.env": body("text/plain", envFile)}, forbidden, env, fails},
-		"unknown whether it can say 404":  {site{"/": home, "/.env": forbidden}, status(503), env, inconclusive},
-		"file storage without listing":    {site{"/": home}, denied("application/xml", "<Error><Code>AccessDenied</Code></Error>"), env, passes},
-		"an API without that route":       {site{"/": home}, denied("application/json", `{"message":"Missing Authentication Token"}`), env, passes},
+		"a public file among the denied":   {site{"/": home, "/.env": body("text/plain", envFile)}, forbidden, env, fails},
+		"unknown whether it can say 404":   {site{"/": home, "/.env": forbidden}, status(503), env, inconclusive},
+		"file storage without listing":     {site{"/": home}, denied("application/xml", "<Error><Code>AccessDenied</Code></Error>"), env, passes},
+		"an API without that route":        {site{"/": home}, denied("application/json", `{"message":"Missing Authentication Token"}`), env, passes},
 		// Not aborted, as TLS and DNS say as much as ever. Inconclusive here because no DNS server listens.
-		"the other checks still run":      {site{}, forbidden, "dns.dmarc", inconclusive},
-		"Jenkins behind a login":          {site{"/login": jenkins(200)}, jenkins(403), "jenkins.exposed", fails},
+		"the other checks still run": {site{}, forbidden, "dns.dmarc", inconclusive},
+		"Jenkins behind a login":     {site{"/login": jenkins(200)}, jenkins(403), "jenkins.exposed", fails},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var made []string // paths that cannot exist
@@ -313,10 +313,10 @@ func TestReasonForAnIncompleteCheck(t *testing.T) {
 func TestBareURLs(t *testing.T) {
 	for in, want := range map[string]string{
 		"no usable answer from https://a.example.com/x.js?v=1,2, https://b.example.com/y and 2 more": "no usable answer from https://a.example.com/x.js, https://b.example.com/y and 2 more",
-		`Get "https://user:pass@example.com/p?q=1#f": EOF`:                                            `Get "https://example.com/p": EOF`,
-		"HTTPS://user@example.com":                                                                     "HTTPS://example.com",
-		"https://example.com/@acme/app.js#x":                                                           "https://example.com/@acme/app.js",
-		"no usable answer from /.env":                                                                  "no usable answer from /.env",
+		`Get "https://user:pass@example.com/p?q=1#f": EOF`:                                           `Get "https://example.com/p": EOF`,
+		"HTTPS://user@example.com":                                                                   "HTTPS://example.com",
+		"https://example.com/@acme/app.js#x":                                                         "https://example.com/@acme/app.js",
+		"no usable answer from /.env":                                                                "no usable answer from /.env",
 	} {
 		if got := bareURLs(in); got != want {
 			t.Errorf("%q became %q, want %q", in, got, want)

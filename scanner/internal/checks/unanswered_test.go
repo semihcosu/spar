@@ -140,11 +140,11 @@ func TestNothingToCheckIsNotAFailedLook(t *testing.T) {
 		r    *recon.Result
 		want string
 	}{
-		"revocation: no responder":       {&tlsCertRevoked{}, withCert("", ""), doesNotApply},
-		"revocation: responder is down":  {&tlsCertRevoked{}, withCert("", "timeout"), inconclusive},
+		"revocation: no responder":        {&tlsCertRevoked{}, withCert("", ""), doesNotApply},
+		"revocation: responder is down":   {&tlsCertRevoked{}, withCert("", "timeout"), inconclusive},
 		"revocation: responder is unsure": {&tlsCertRevoked{}, withCert("unknown", ""), inconclusive},
-		"takeover: no CNAME":             {&subdomainTakeover{}, &recon.Result{}, doesNotApply},
-		"takeover: CNAME lookup failed":  {&subdomainTakeover{}, cnameFailed, inconclusive},
+		"takeover: no CNAME":              {&subdomainTakeover{}, &recon.Result{}, doesNotApply},
+		"takeover: CNAME lookup failed":   {&subdomainTakeover{}, cnameFailed, inconclusive},
 	} {
 		if got := run(t, tc.chk, tc.r, nil, nil); got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
