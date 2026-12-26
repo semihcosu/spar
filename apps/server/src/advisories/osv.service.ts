@@ -54,7 +54,6 @@ const vulnSchema = z.object({
 @Injectable()
 export class OsvService {
   private readonly log = new Logger(OsvService.name);
-  lastError: string | null = null;
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -83,12 +82,20 @@ export class OsvService {
     return { ...results, findings: [...results.findings.filter((f) => !covered(f)), ...matched], completed: [...results.completed, OSV_TOOL] };
   }
 
-  /** Matches the stored inventory of one asset again: how new advisories reach repositories between scans. */
+  /**
+   * Matches the stored inventory of one asset again: how new advisories reach repositories between scans. When that
+   * fails, the results only name OSV as failed: applying them closes nothing and notes the failure on the asset.
+   */
   async rematch(assetId: number): Promise<ScanResults | null> {
     if (!this.enabled) return null;
     const inventory = this.db.select().from(packages).where(eq(packages.assetId, assetId)).all();
     if (inventory.length === 0) return null;
-    return { completed: [OSV_TOOL], failed: [], findings: await this.findingsFor(inventory) };
+    try {
+      return { completed: [OSV_TOOL], failed: [], findings: await this.findingsFor(inventory) };
+    } catch (e) {
+      this.fail(e);
+      return { completed: [], failed: [OSV_TOOL], findings: [] };
+    }
   }
 
   /** Assets with an inventory, for the daily match. */
@@ -108,9 +115,8 @@ export class OsvService {
     return texts[0] ?? null;
   }
 
-  fail(e: unknown) {
-    this.lastError = (e as Error).message;
-    this.log.warn(`Matching packages against OSV failed: ${this.lastError}`);
+  private fail(e: unknown) {
+    this.log.warn(`Matching packages against OSV failed: ${(e as Error).message}`);
   }
 
   async findingsFor(inventory: InventoryPackage[]): Promise<NormalizedFinding[]> {
@@ -133,7 +139,6 @@ export class OsvService {
         out.set(f.fingerprint, f);
       }
     }
-    this.lastError = null;
     return [...out.values()];
   }
 

@@ -317,15 +317,64 @@ describe('advisories and alerts', () => {
       breakOsv();
       const resolved = await osv.resolve(pagedScan());
       expect(resolved).toEqual({ ...pagedScan(), failed: ['osv'] }); // the rest as trivy made it
-      expect(osv.lastError).toMatch(error);
+      breakOsv();
+      await expect(osv.findingsFor(pagedScan().inventory!)).rejects.toThrow(error);
       store.apply(paged, resolved, new Date(), null);
       expect(await openIds()).toEqual([...LEFT, ...RIGHT]);
 
       breakOsv();
-      osv.lastError = null;
       await freshness.run();
-      expect(osv.lastError).toMatch(error);
       expect(await openIds()).toEqual([...LEFT, ...RIGHT]);
+    });
+
+    describe('and an asset cannot be matched', () => {
+      const down = (times: number) => (gh.failures = [{ match: /^POST \/osv\/querybatch$/, status: 503, message: 'down', times }]);
+      const since = async (id = paged) => (await agent.get(`/api/assets/${id}`).expect(200)).body.packagesUncheckedSince;
+      const applyScan = async () => store.apply(paged, await osv.resolve(pagedScan()), new Date(), null);
+
+      beforeEach(async () => {
+        await freshness.run();
+        expect(await since()).toBeNull();
+      });
+
+      it('says since when, from the first failed daily match until one works', async () => {
+        down(1);
+        await freshness.run();
+        expect(Date.now() - new Date(await since()).getTime()).toBeLessThan(60_000);
+
+        db.prepare('update assets set packages_unchecked_since = 1767225600 where id = ?').run(paged); // the first failure was days ago
+        down(1);
+        await freshness.run();
+        expect(await since()).toBe('2026-01-01T00:00:00.000Z');
+
+        await freshness.run();
+        expect(await since()).toBeNull();
+      });
+
+      it('goes by scans too, but not by results without OSV', async () => {
+        down(1);
+        await applyScan();
+        expect(await since()).not.toBeNull();
+        store.apply(paged, { completed: ['gitleaks'], failed: ['trivy'], findings: [] }, new Date(), null);
+        expect(await since()).not.toBeNull();
+        await applyScan();
+        expect(await since()).toBeNull();
+      });
+
+      it('says it for that asset only, servers included', async () => {
+        const server = Number(db.prepare("insert into assets (type, name) values ('host', 'web-1')").run().lastInsertRowid);
+        store.apply(server, { completed: ['trivy'], failed: [], findings: [], inventory: [npm('clean')] }, new Date(), null);
+        down(2);
+        await freshness.run();
+        expect([await since(), await since(server)]).not.toContain(null);
+
+        db.prepare('delete from packages where asset_id = ?').run(paged);
+        await freshness.run();
+        expect(await since(server)).toBeNull();
+        expect(await since()).not.toBeNull();
+        db.prepare('delete from assets where id = ?').run(server);
+        await applyScan();
+      });
     });
   });
 });
