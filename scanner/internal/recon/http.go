@@ -2,7 +2,13 @@ package recon
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
 	"strings"
+	"syscall"
 
 	"github.com/swiftmade/spar/scanner/internal/httpclient"
 )
@@ -70,6 +76,25 @@ func gatherHTTP(ctx context.Context, host string, scheme string, client *httpcli
 	}
 }
 
+func failureOf(r *httpclient.Response) Failure {
+	var (
+		certificate *tls.CertificateVerificationError
+		notTLS      tls.RecordHeaderError
+		network     *net.OpError
+		request     *url.Error
+	)
+	switch err := r.FetchError; {
+	// Go reports an alert from the server as a "remote error".
+	case errors.As(err, &certificate), errors.As(err, &network) && network.Op == "remote error":
+		return FailureTLS
+	case errors.As(err, &request) && request.URL != r.URL:
+		return "" // the site answered, and redirected to what failed
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, http.ErrSchemeMismatch), errors.As(err, &notTLS):
+		return FailureAbsent
+	}
+	return ""
+}
+
 func responseInfo(r *httpclient.Response) *ResponseInfo {
 	info := &ResponseInfo{
 		URL:       r.URL,
@@ -83,6 +108,7 @@ func responseInfo(r *httpclient.Response) *ResponseInfo {
 	}
 	if r.FetchError != nil {
 		info.Error = r.FetchError.Error()
+		info.Failure = failureOf(r)
 	}
 	if r.Header != nil {
 		hdrs := make(map[string]string, len(r.Header))

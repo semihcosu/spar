@@ -64,7 +64,8 @@ func TestHomePageChecksIgnoreErrorPages(t *testing.T) {
 	ok := &recon.ResponseInfo{URL: "https://example.com/", Status: 200, Headers: headers, SetCookies: cookies}
 	broken := &recon.ResponseInfo{URL: "https://example.com/", Status: 503, Headers: headers, SetCookies: cookies}
 	plain := &recon.ResponseInfo{URL: "http://example.com/", Status: 200, Headers: headers}
-	refused := &recon.ResponseInfo{Error: "connection refused"}
+	refused := &recon.ResponseInfo{Error: "connection refused", Failure: recon.FailureAbsent}
+	timeout := &recon.ResponseInfo{URL: "https://example.com/", Error: "timeout"}
 
 	for _, chk := range []scancore.Check{checkCSP, &versionDisclosure{}, &hstsCheck{}, &cookieSecurity{}, &httpsAvailable{}} {
 		if got := run(t, chk, home(ok, ok), nil, nil); got != passes {
@@ -73,9 +74,29 @@ func TestHomePageChecksIgnoreErrorPages(t *testing.T) {
 		if got := run(t, chk, home(broken, plain), nil, nil); got != inconclusive {
 			t.Errorf("%s with https answering 503: %s", chk.ID(), got)
 		}
+		if got := run(t, chk, home(timeout, plain), nil, nil); got != inconclusive {
+			t.Errorf("%s with https timing out: %s", chk.ID(), got)
+		}
 	}
 	if got := run(t, checkCSP, home(refused, plain), nil, nil); got != passes {
 		t.Errorf("%s on a site without https: %s", checkCSP.ID(), got)
+	}
+}
+
+func TestNoHTTPSNeedsProof(t *testing.T) {
+	plain := &recon.ResponseInfo{URL: "http://example.com/", Status: 200}
+	for name, tc := range map[string]struct {
+		https *recon.ResponseInfo
+		want  string
+	}{
+		"nothing listens":        {&recon.ResponseInfo{Error: "connection refused", Failure: recon.FailureAbsent}, fails},
+		"browsers will not open": {&recon.ResponseInfo{Error: "certificate has expired", Failure: recon.FailureTLS}, fails},
+		"redirects to http":      {&recon.ResponseInfo{Status: 200, FinalURL: "http://example.com/"}, fails},
+		"timed out":              {&recon.ResponseInfo{Error: "timeout"}, inconclusive},
+	} {
+		if got := run(t, &httpsAvailable{}, home(tc.https, plain), nil, nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
 	}
 }
 

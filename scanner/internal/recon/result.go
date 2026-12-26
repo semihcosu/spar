@@ -128,11 +128,12 @@ type HTTPInfo struct {
 	Paths map[string]*ResponseInfo
 }
 
-// HomePage returns the home page to judge the site by: https, else http. When
-// https is served but broken (a 5xx) it returns nil: whatever http shows then
-// is not what visitors of the https site get.
+// HomePage returns the home page to judge the site by: https, or http on a site
+// without https. When https is broken (a 5xx, a bad certificate) or gave no
+// answer it returns nil: whatever http shows then is not what visitors of the
+// https site get.
 func (i *HTTPInfo) HomePage() *ResponseInfo {
-	if h := i.Home["https"]; h != nil && h.Status > 0 {
+	if h := i.Home["https"]; h != nil && h.Failure != FailureAbsent {
 		if h.Answered() {
 			return h
 		}
@@ -155,9 +156,19 @@ type ResponseInfo struct {
 	Headers     map[string]string // header name → first value
 	SetCookies  []string
 	Error       string
+	Failure     Failure `json:",omitempty"` // what Error proves about the site
 	Truncated   bool
 	ContentType string
 }
+
+// Failure is what a failed request proves about https on the site. Empty when
+// it proves nothing: a timeout, a dropped connection, a DNS hiccup.
+type Failure string
+
+const (
+	FailureAbsent Failure = "absent" // nothing listens there, or it does not speak TLS
+	FailureTLS    Failure = "tls"    // it speaks TLS, but not to us: a bad certificate, a refused handshake
+)
 
 // Answered is httpclient.Response.Answered for what recon recorded.
 func (r *ResponseInfo) Answered() bool {

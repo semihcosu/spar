@@ -3,29 +3,131 @@ package recon
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/swiftmade/spar/scanner/internal/dnsx"
 	"github.com/swiftmade/spar/scanner/internal/httpclient"
 )
 
 func TestHomePage(t *testing.T) {
 	https, plain := &ResponseInfo{URL: "https", Status: 200}, &ResponseInfo{URL: "http", Status: 200}
-	broken, refused := &ResponseInfo{Status: 503}, &ResponseInfo{Error: "connection refused"}
+	broken, refused := &ResponseInfo{Status: 503}, &ResponseInfo{Error: "connection refused", Failure: FailureAbsent}
+	timeout, badCert := &ResponseInfo{Error: "timeout"}, &ResponseInfo{Error: "x509: expired", Failure: FailureTLS}
 	for name, tc := range map[string]struct{ https, http, want *ResponseInfo }{
-		"https first":                     {https, plain, https},
-		"https fine, http broken":         {https, broken, https},
-		"no https":                        {refused, plain, plain},
-		"https broken, whatever http has": {broken, plain, nil},
-		"no https, http broken":           {refused, broken, nil},
-		"never fetched":                   {nil, nil, nil},
+		"https first":                         {https, plain, https},
+		"https fine, http broken":             {https, broken, https},
+		"no https":                            {refused, plain, plain},
+		"https broken, whatever http has":     {broken, plain, nil},
+		"https timed out, whatever http has":  {timeout, plain, nil},
+		"https has a bad cert, whatever http": {badCert, plain, nil},
+		"no https, http broken":               {refused, broken, nil},
+		"never fetched":                       {nil, nil, nil},
 	} {
 		info := &HTTPInfo{Home: map[string]*ResponseInfo{"https": tc.https, "http": tc.http}}
 		if got := info.HomePage(); got != tc.want {
 			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+}
+
+// listen serves each connection with handle, and returns the address.
+func listen(t *testing.T, handle func(net.Conn)) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = c.Read(make([]byte, 1024)) // the client's hello
+				handle(c)
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+func TestWhyHTTPSFailed(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := l.Addr().String()
+	_ = l.Close()
+	plain := httptest.NewServer(http.NotFoundHandler())
+	defer plain.Close()
+	untrusted := httptest.NewUnstartedServer(http.NotFoundHandler())
+	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	untrusted.StartTLS()
+	defer untrusted.Close()
+	// Trusted by the client below, so only where it leads fails.
+	redirecting := httptest.NewTLSServer(http.RedirectHandler("https://"+closed+"/", http.StatusFound))
+	defer redirecting.Close()
+	trusting := redirecting.Client().Transport.(*http.Transport).TLSClientConfig
+
+	for name, tc := range map[string]struct {
+		host string
+		cfg  httpclient.Config
+		want Failure
+	}{
+		"nothing listens":           {closed, httpclient.Config{}, FailureAbsent},
+		"the port speaks http":      {plain.Listener.Addr().String(), httpclient.Config{}, FailureAbsent},
+		"the port speaks something": {listen(t, func(c net.Conn) { _, _ = c.Write([]byte("SSH-2.0-OpenSSH_9.6\r\n")) }), httpclient.Config{}, FailureAbsent},
+		"untrusted certificate":     {untrusted.Listener.Addr().String(), httpclient.Config{}, FailureTLS},
+		"handshake refused":         {listen(t, func(c net.Conn) { _, _ = c.Write([]byte{21, 3, 3, 0, 2, 2, 40}) }), httpclient.Config{}, FailureTLS},
+		"timeout":                   {listen(t, func(net.Conn) { time.Sleep(time.Second) }), httpclient.Config{RequestTimeout: 100 * time.Millisecond}, ""},
+		"hangs up":                  {listen(t, func(net.Conn) {}), httpclient.Config{}, ""},
+		"DNS does not answer": {"example.com", httpclient.Config{Dialer: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("resolve example.com: SERVFAIL")
+		}}, ""},
+		"redirects to a closed port": {redirecting.Listener.Addr().String(), httpclient.Config{TLSClientConfig: trusting}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.cfg.PerHostRPS = 200
+			var info HTTPInfo
+			gatherHTTP(context.Background(), tc.host, "http", httpclient.New(tc.cfg), &info)
+			if got := info.Home["https"]; got.Error == "" || got.Failure != tc.want {
+				t.Errorf("got %q for %q, want %q", got.Failure, got.Error, tc.want)
+			}
+		})
+	}
+}
+
+type addresses struct {
+	dnsx.Resolver
+	ips []net.IP
+}
+
+func (a addresses) A(context.Context, string) ([]net.IP, error) { return a.ips, nil }
+
+// One address refusing says nothing about a host whose other address could not be reached.
+func TestDialIsRefusedOnlyWhenEveryAddressRefuses(t *testing.T) {
+	refuses, unreachable := net.IPv4(127, 0, 0, 1), net.IPv4(240, 0, 0, 1)
+	for name, tc := range map[string]struct {
+		ips  []net.IP
+		want bool
+	}{
+		"refused":                  {[]net.IP{refuses}, true},
+		"unreachable, then refused": {[]net.IP{unreachable, refuses}, false},
+	} {
+		_, err := NewDialFunc(addresses{ips: tc.ips}, DialOptions{AllowPrivateIPs: true})(context.Background(), "tcp", "example.com:1")
+		if got := errors.Is(err, syscall.ECONNREFUSED); got != tc.want {
+			t.Errorf("%s: refused %t (%v)", name, got, err)
 		}
 	}
 }

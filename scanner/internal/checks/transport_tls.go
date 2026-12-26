@@ -90,6 +90,9 @@ func (c httpsAvailable) Run(_ context.Context, sc *scancore.ScanContext) (scanco
 		return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
 	}
 
+	if !httpsResponded && (httpsResp == nil || httpsResp.Failure == "") {
+		return scancore.Incomplete(nil, []string{"https://" + sc.TargetHost + "/"}), nil
+	}
 	if !httpResponded && !httpsResponded {
 		// Neither responds — not actionable from outside.
 		return scancore.CheckResult{Skipped: true, SkipReason: "neither HTTP nor HTTPS responded"}, nil

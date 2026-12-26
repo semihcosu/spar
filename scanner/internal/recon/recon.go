@@ -2,9 +2,11 @@ package recon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/swiftmade/spar/scanner/internal/assets"
@@ -145,7 +147,11 @@ func NewDialFunc(r dnsx.Resolver, opts DialOptions) httpclient.DialFunc {
 			if err == nil {
 				return conn, nil
 			}
-			lastErr = err
+			// "Refused" means nothing listens there (see Failure), so it is the
+			// answer only when every address refused.
+			if lastErr == nil || !errors.Is(err, syscall.ECONNREFUSED) {
+				lastErr = err
+			}
 		}
 		return nil, fmt.Errorf("dial %s: %w", host, lastErr)
 	}
