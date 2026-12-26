@@ -83,7 +83,7 @@ describe('mask_stored_secrets', () => {
     const ids = [add('transport.hsts', none), add('empty', { why: 'w', evidence: { BodyPreview: '' } }), add('semgrep.x', { why: 'x', evidence: { BodyPreview: 'x' } }, { tool: 'semgrep' }), add('bare', {})];
     const before = ids.map(row);
     upgrade();
-    expect(ids.map(row)).toEqual(before);
+    expect(ids.map(row)).toMatchObject(before); // later migrations may add columns
   });
 
   it('cleans what pentests kept', () => {
