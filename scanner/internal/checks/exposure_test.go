@@ -68,8 +68,20 @@ func TestEnvFindingHoldsNoSecrets(t *testing.T) {
 			t.Errorf("key names are gone from %q", text)
 		}
 	}
+	for _, text := range []string{f.WhyMatters, f.AIPrompt} {
+		if strings.Count(text, catalog.MaskedNote) != 1 {
+			t.Errorf("does not say once who masked the values: %q", text)
+		}
+	}
 	if f.Fingerprint != "" {
 		t.Errorf("fingerprint changed: %q", f.Fingerprint)
+	}
+}
+
+func TestNothingMaskedNothingSaid(t *testing.T) {
+	sc := site(t, "/.git/config", "[core]\n\trepositoryformatversion = 0\n\tbare = false\n")
+	if _, out := emitted(t, checkGitConfig, sc); strings.Contains(out, catalog.MaskedNote) {
+		t.Errorf("speaks of masked values: %s", out)
 	}
 }
 

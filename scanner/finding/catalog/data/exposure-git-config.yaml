@@ -14,8 +14,7 @@ states:
     title: "Your /.git/ directory is public — entire codebase is downloadable"
     subtitle: "{{.URL}} returns a real git config file."
     why: |
-      `{{.URL}}` returned a real git config (credentials masked here, not on
-      your site):
+      `{{.URL}}` returned a real git config:
 
           {{.BodyPreview}}
 
@@ -39,7 +38,7 @@ states:
 
       ## Evidence
       - URL: {{.URL}}
-      - Config preview, credentials masked by the scanner: {{.BodyPreview}}
+      - Config preview: {{.BodyPreview}}
 
       ## 1. Autonomous (do first)
       - Audit git history for committed secrets and list findings for the
