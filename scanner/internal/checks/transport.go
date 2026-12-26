@@ -1,12 +1,24 @@
 package checks
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
 	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/internal/recon"
 	"github.com/swiftmade/spar/scanner/internal/scancore"
 )
+
+// noHTTPS is the result of a check that needs https on a site where it gave no
+// usable answer: does not apply if there is no https, else could not look.
+func noHTTPS(r *recon.Result) scancore.CheckResult {
+	home := r.HTTP.Home["https"]
+	if home == nil || home.Failure == recon.FailureAbsent {
+		return scancore.CheckResult{Skipped: true, SkipReason: "the site has no https"}
+	}
+	return scancore.Incomplete(nil, []string{cmp.Or(home.URL, "https")})
+}
 
 // hstsCheck inspects the HTTPS home response for Strict-Transport-Security.
 // It emits one finding per scan — good if present, bad if absent. Skips
@@ -15,7 +27,7 @@ import (
 type hstsCheck struct{}
 
 func (hstsCheck) ID() string   { return "transport.hsts" }
-func (hstsCheck) Name() string { return "HSTS configured" }
+func (hstsCheck) Name() string { return "HSTS" }
 
 func (c hstsCheck) Run(_ context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	if sc.Recon == nil || sc.Recon.HTTP.Home == nil {
@@ -23,7 +35,7 @@ func (c hstsCheck) Run(_ context.Context, sc *scancore.ScanContext) (scancore.Ch
 	}
 	home := sc.Recon.HTTP.Home["https"]
 	if !home.Answered() {
-		return scancore.CheckResult{Skipped: true, SkipReason: "HTTPS home not reachable"}, nil
+		return noHTTPS(sc.Recon), nil
 	}
 
 	var value string

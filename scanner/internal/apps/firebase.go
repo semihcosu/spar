@@ -27,7 +27,7 @@ func firebaseChecks() []scancore.Check {
 type firebaseRealtimeOpen struct{}
 
 func (firebaseRealtimeOpen) ID() string   { return "firebase.realtime-open" }
-func (firebaseRealtimeOpen) Name() string { return "Firebase Realtime Database open to anonymous read" }
+func (firebaseRealtimeOpen) Name() string { return "Firebase database open to everyone" }
 
 // reFirebaseRTDB matches the firebaseio.com URL forms used by both the
 // legacy SDK config (`databaseURL: "..."`) and the modern modular SDK
@@ -36,7 +36,11 @@ var reFirebaseRTDB = regexp.MustCompile(`https://([a-z0-9][a-z0-9-]{2,62})(-defa
 
 func (c firebaseRealtimeOpen) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	urls := extractFirebaseRTDBURLs(ctx, sc)
+	unanswered := sc.Recon.UnreadSources() // may name another database
 	if len(urls) == 0 {
+		if len(unanswered) > 0 {
+			return scancore.Incomplete(nil, unanswered), nil
+		}
 		return scancore.CheckResult{Skipped: true, SkipReason: "no Firebase Realtime DB URL found in bundle"}, nil
 	}
 
@@ -47,7 +51,6 @@ func (c firebaseRealtimeOpen) Run(ctx context.Context, sc *scancore.ScanContext)
 	}
 	hc := &http.Client{Timeout: 8 * time.Second}
 	var hits []hit
-	unanswered := sc.Recon.UnreadSources() // may name another database
 	for _, u := range urls {
 		probe := strings.TrimSuffix(u, "/") + "/.json"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe, nil)

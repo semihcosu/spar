@@ -16,7 +16,7 @@ import (
 type versionDisclosure struct{}
 
 func (versionDisclosure) ID() string   { return "exposure.version-disclosure" }
-func (versionDisclosure) Name() string { return "Server / X-Powered-By version disclosure" }
+func (versionDisclosure) Name() string { return "Server version in headers" }
 
 // reVersionInHeader matches a token followed by a digit-dotted version, like
 // `nginx/1.18.0`, `Apache/2.4.41 (Ubuntu)`, `PHP/8.1.2`. We're conservative
@@ -29,7 +29,7 @@ func (c versionDisclosure) Run(_ context.Context, sc *scancore.ScanContext) (sca
 	}
 	home := sc.Recon.HTTP.HomePage()
 	if home == nil {
-		return scancore.CheckResult{Skipped: true, SkipReason: "no usable home response"}, nil
+		return scancore.Incomplete(nil, []string{"the home page"}), nil
 	}
 
 	type leak struct {

@@ -24,7 +24,7 @@ import (
 type openAPIExposed struct{}
 
 func (openAPIExposed) ID() string   { return "exposure.openapi-docs" }
-func (openAPIExposed) Name() string { return "OpenAPI / Swagger / GraphiQL docs exposed" }
+func (openAPIExposed) Name() string { return "Public API documentation" }
 
 // openAPICandidates pair a path with what to expect — UI HTML or raw spec.
 var openAPICandidates = []struct {

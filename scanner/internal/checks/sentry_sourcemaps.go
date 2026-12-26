@@ -26,13 +26,16 @@ import (
 type sentrySourceMaps struct{}
 
 func (sentrySourceMaps) ID() string   { return "sentry.source-maps-public" }
-func (sentrySourceMaps) Name() string { return "Sentry detected + source maps publicly downloadable" }
+func (sentrySourceMaps) Name() string { return "Source maps on a site that uses Sentry" }
 
 func (c sentrySourceMaps) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	if sc.Recon == nil {
 		return scancore.CheckResult{Skipped: true, SkipReason: "no recon data"}, nil
 	}
 	if !sentryDetected(sc.Recon.Fingerprint) {
+		if sc.Recon.HTTP.HomePage() == nil {
+			return scancore.Incomplete(nil, []string{"the home page"}), nil
+		}
 		return scancore.CheckResult{Skipped: true, SkipReason: "Sentry SDK not detected"}, nil
 	}
 	if sc.Recon.Assets == nil || len(sc.Recon.Assets.All) == 0 {

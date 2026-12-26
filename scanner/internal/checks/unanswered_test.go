@@ -23,6 +23,7 @@ const (
 	passes       = "passes"
 	fails        = "fails"
 	inconclusive = "inconclusive"
+	doesNotApply = "does not apply"
 )
 
 // run runs one check against what recon would have gathered, and says how it ended.
@@ -43,6 +44,8 @@ func run(t *testing.T, chk scancore.Check, r *recon.Result, client *http.Client,
 		t.Fatal(err)
 	}
 	switch {
+	case res.Skipped && !res.Incomplete:
+		return doesNotApply
 	case res.Skipped && len(res.Findings) == 0:
 		return inconclusive
 	case res.Skipped:
@@ -96,6 +99,54 @@ func TestNoHTTPSNeedsProof(t *testing.T) {
 		"403 to everything":      {&recon.ResponseInfo{Status: 403, Forbidden: true}, passes},
 	} {
 		if got := run(t, &httpsAvailable{}, home(tc.https, plain), nil, nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestNothingToCheckIsNotAFailedLook(t *testing.T) {
+	plain := &recon.ResponseInfo{URL: "http://example.com/", Status: 200}
+	noHTTPS := home(&recon.ResponseInfo{Error: "connection refused", Failure: recon.FailureAbsent}, plain)
+	timeout := home(&recon.ResponseInfo{URL: "https://example.com/", Error: "timeout"}, plain)
+	noHTTPS.TLS.Attempted, timeout.TLS.Attempted = true, true
+	ok := home(&recon.ResponseInfo{URL: "https://example.com/", Status: 200}, plain)
+
+	for _, chk := range []scancore.Check{&hstsCheck{}, &corsMisconfig{}, &mixedContent{}, &cookieSecurity{}, &tlsWeakVersions{}, &tlsCertExpiry{}, &tlsCertTrust{}, &tlsCertRevoked{}} {
+		if got := run(t, chk, noHTTPS, nil, nil); got != doesNotApply {
+			t.Errorf("%s on a site without https: %s", chk.ID(), got)
+		}
+		if got := run(t, chk, timeout, nil, nil); got != inconclusive {
+			t.Errorf("%s with https timing out: %s", chk.ID(), got)
+		}
+	}
+	for _, chk := range []scancore.Check{&sourceMapsCheck{}, &sentrySourceMaps{}} {
+		if got := run(t, chk, ok, nil, nil); got != doesNotApply {
+			t.Errorf("%s on a site without scripts: %s", chk.ID(), got)
+		}
+		if got := run(t, chk, timeout, nil, nil); got != inconclusive {
+			t.Errorf("%s with an unknown home page: %s", chk.ID(), got)
+		}
+	}
+	if got := run(t, &leakedKeys{}, home(&recon.ResponseInfo{Error: "timeout"}, nil), nil, nil); got != inconclusive {
+		t.Errorf("leaked keys with nothing to read: %s", got)
+	}
+
+	withCert := func(status, err string) *recon.Result {
+		return &recon.Result{TLS: recon.TLSInfo{Attempted: true, Reachable: true, Cert: &recon.CertInfo{RevocationStatus: status, RevocationError: err}}}
+	}
+	cnameFailed := &recon.Result{DNS: recon.DNSInfo{Errors: map[string]string{"CNAME": "SERVFAIL"}}}
+	for name, tc := range map[string]struct {
+		chk  scancore.Check
+		r    *recon.Result
+		want string
+	}{
+		"revocation: no responder":       {&tlsCertRevoked{}, withCert("", ""), doesNotApply},
+		"revocation: responder is down":  {&tlsCertRevoked{}, withCert("", "timeout"), inconclusive},
+		"revocation: responder is unsure": {&tlsCertRevoked{}, withCert("unknown", ""), inconclusive},
+		"takeover: no CNAME":             {&subdomainTakeover{}, &recon.Result{}, doesNotApply},
+		"takeover: CNAME lookup failed":  {&subdomainTakeover{}, cnameFailed, inconclusive},
+	} {
+		if got := run(t, tc.chk, tc.r, nil, nil); got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
 		}
 	}

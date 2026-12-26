@@ -23,7 +23,7 @@ import (
 type mixedContent struct{}
 
 func (mixedContent) ID() string   { return "transport.mixed-content" }
-func (mixedContent) Name() string { return "Mixed content on HTTPS page" }
+func (mixedContent) Name() string { return "Mixed content" }
 
 // activeTags are tag names whose http:// references are *blocked* by
 // browsers. Passive tags load but warn. We keep both lists separate so the
@@ -54,7 +54,7 @@ func (c mixedContent) Run(ctx context.Context, sc *scancore.ScanContext) (scanco
 	if httpsResp == nil || httpsResp.Status == 0 || httpsResp.Error != "" {
 		// Mixed content only meaningful on HTTPS. If HTTPS doesn't work,
 		// transport.https owns that finding.
-		return scancore.CheckResult{Skipped: true, SkipReason: "https home not reachable"}, nil
+		return noHTTPS(sc.Recon), nil
 	}
 
 	// Collect the set of URLs to scan: the home page (always) plus any
@@ -120,7 +120,7 @@ func (c mixedContent) Run(ctx context.Context, sc *scancore.ScanContext) (scanco
 	}
 
 	if pagesScanned == 0 {
-		return scancore.CheckResult{Skipped: true, SkipReason: "no page bodies available"}, nil
+		return scancore.Incomplete(nil, unanswered), nil
 	}
 
 	ev := finding.Evidence{

@@ -31,7 +31,7 @@ func (c headerCheck) Run(_ context.Context, sc *scancore.ScanContext) (scancore.
 	}
 	home := sc.Recon.HTTP.HomePage()
 	if home == nil {
-		return scancore.CheckResult{Skipped: true, SkipReason: "no usable home response"}, nil
+		return scancore.Incomplete(nil, []string{"the home page"}), nil
 	}
 
 	value := lookupHeader(home, c.header)
@@ -91,7 +91,7 @@ var (
 	}
 	checkXCTO = headerCheck{
 		id:     "headers.x-content-type-options",
-		name:   "X-Content-Type-Options: nosniff",
+		name:   "X-Content-Type-Options",
 		header: "X-Content-Type-Options",
 	}
 	checkReferrerPolicy = headerCheck{

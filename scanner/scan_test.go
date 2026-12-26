@@ -92,6 +92,7 @@ const (
 	passes       = "passes"
 	fails        = "fails"
 	inconclusive = "inconclusive"
+	doesNotApply = "does not apply"
 	// The check reports what it found, and says that it could not look everywhere.
 	failsPartly = "fails, but incomplete"
 )
@@ -105,8 +106,13 @@ func verdict(t *testing.T, rec *recorder, check string) string {
 	if end.Skipped && end.SkipNote == "" {
 		t.Errorf("%s was skipped without a reason", check)
 	}
+	if end.CheckName == "" || end.CheckName == check {
+		t.Errorf("%s ended without a name for people", check)
+	}
 	found := rec.findings()
 	switch {
+	case end.Skipped && !end.Incomplete:
+		return doesNotApply
 	case len(found) == 0 && end.Skipped:
 		return inconclusive
 	case len(found) == 0:
@@ -182,6 +188,14 @@ func TestPassNeedsAnswers(t *testing.T) {
 		"graphql: open on one endpoint, another fails": {
 			"graphql.introspection", site{"/": home, "/graphql": body("application/json", introOpen), "/api/graphql": status(502)}, fails,
 		},
+
+		"graphql: no endpoint": {"graphql.introspection", site{"/": home}, doesNotApply},
+		"graphql: none found, one fails": {
+			"graphql.introspection", site{"/": home, "/query": status(429)}, inconclusive,
+		},
+
+		"robots: none":  {"exposure.robots-tells", site{"/": home}, doesNotApply},
+		"robots: fails": {"exposure.robots-tells", site{"/": home, "/robots.txt": status(429)}, inconclusive},
 
 		"source maps: none": {
 			"source-maps", site{"/": page(`<script src="/a.js"></script>`), "/a.js": body("text/javascript", "1")}, passes,
@@ -281,6 +295,32 @@ func TestForbiddenNeedsASiteThatCanSayNotFound(t *testing.T) {
 				t.Errorf("asked for paths that cannot exist: %q, want one", made)
 			}
 		})
+	}
+}
+
+func TestReasonForAnIncompleteCheck(t *testing.T) {
+	page := body("text/html", `<script src="/a.js?token=not-a-real-token#part"></script>`)
+	note := scan(t, site{"/": page, "/a.js": status(503)}, "source-maps").end("source-maps").SkipNote
+	if !strings.HasSuffix(note, "/a.js") || strings.Contains(note, "token") {
+		t.Errorf("got reason %q, want the script without its query", note)
+	}
+	note = scan(t, status(403), "exposure.env").end("exposure.env").SkipNote
+	if !strings.Contains(note, "may be blocking spar") {
+		t.Errorf("the reason does not say that spar may be blocked: %q", note)
+	}
+}
+
+func TestBareURLs(t *testing.T) {
+	for in, want := range map[string]string{
+		"no usable answer from https://a.example.com/x.js?v=1,2, https://b.example.com/y and 2 more": "no usable answer from https://a.example.com/x.js, https://b.example.com/y and 2 more",
+		`Get "https://user:pass@example.com/p?q=1#f": EOF`:                                            `Get "https://example.com/p": EOF`,
+		"HTTPS://user@example.com":                                                                     "HTTPS://example.com",
+		"https://example.com/@acme/app.js#x":                                                           "https://example.com/@acme/app.js",
+		"no usable answer from /.env":                                                                  "no usable answer from /.env",
+	} {
+		if got := bareURLs(in); got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
+		}
 	}
 }
 

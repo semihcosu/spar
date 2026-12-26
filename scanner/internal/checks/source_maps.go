@@ -17,10 +17,13 @@ import (
 type sourceMapsCheck struct{}
 
 func (sourceMapsCheck) ID() string   { return "source-maps" }
-func (sourceMapsCheck) Name() string { return "Source maps exposed" }
+func (sourceMapsCheck) Name() string { return "Source maps" }
 
 func (c sourceMapsCheck) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	if sc.Recon == nil || sc.Recon.Assets == nil || len(sc.Recon.Assets.All) == 0 {
+		if sc.Recon != nil && sc.Recon.HTTP.HomePage() == nil {
+			return scancore.Incomplete(nil, []string{"the home page"}), nil
+		}
 		return scancore.CheckResult{Skipped: true, SkipReason: "no JS assets discovered"}, nil
 	}
 

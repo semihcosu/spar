@@ -22,7 +22,7 @@ import (
 type graphqlIntrospection struct{}
 
 func (graphqlIntrospection) ID() string   { return "graphql.introspection" }
-func (graphqlIntrospection) Name() string { return "GraphQL introspection exposed" }
+func (graphqlIntrospection) Name() string { return "GraphQL introspection" }
 
 var graphqlCandidatePaths = []string{
 	"/graphql",
@@ -86,6 +86,9 @@ func (c graphqlIntrospection) Run(ctx context.Context, sc *scancore.ScanContext)
 		verdicts = append(verdicts, ev)
 	}
 
+	if len(verdicts) == 0 && len(unanswered) > 0 {
+		return scancore.Incomplete(nil, unanswered), nil
+	}
 	if len(verdicts) == 0 {
 		// No GraphQL endpoint found — skip silently. The no-noise policy
 		// applies: don't emit a `good` finding for "this isn't a

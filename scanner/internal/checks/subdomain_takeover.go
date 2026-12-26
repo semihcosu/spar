@@ -20,7 +20,7 @@ import (
 type subdomainTakeover struct{}
 
 func (subdomainTakeover) ID() string   { return "exposure.subdomain-takeover" }
-func (subdomainTakeover) Name() string { return "Subdomain takeover risk via dangling CNAME" }
+func (subdomainTakeover) Name() string { return "Subdomain takeover" }
 
 // fingerprint pairs a CNAME-target-substring with one or more response-body
 // markers. A hit requires BOTH the CNAME target to match AND the response
@@ -123,6 +123,9 @@ var takeoverFingerprints = []fingerprint{
 func (c subdomainTakeover) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	if sc.Recon == nil {
 		return scancore.CheckResult{Skipped: true, SkipReason: "no recon data"}, nil
+	}
+	if msg := sc.Recon.DNS.Errors["CNAME"]; msg != "" {
+		return scancore.CouldNotLook("cname lookup: " + msg), nil
 	}
 	cname := strings.ToLower(strings.TrimSuffix(sc.Recon.DNS.CNAME, "."))
 	if cname == "" {

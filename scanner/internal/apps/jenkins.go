@@ -22,7 +22,7 @@ func jenkinsChecks() []scancore.Check {
 type jenkinsExposed struct{}
 
 func (jenkinsExposed) ID() string   { return "jenkins.exposed" }
-func (jenkinsExposed) Name() string { return "Jenkins UI publicly exposed" }
+func (jenkinsExposed) Name() string { return "Public Jenkins" }
 
 func (c jenkinsExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	// Check the home + login page. We don't probe /script (admin script

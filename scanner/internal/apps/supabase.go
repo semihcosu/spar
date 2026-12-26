@@ -34,7 +34,7 @@ func supabaseChecks() []scancore.Check {
 type supabaseOpenSchema struct{}
 
 func (supabaseOpenSchema) ID() string   { return "supabase.open-schema" }
-func (supabaseOpenSchema) Name() string { return "Supabase REST schema readable by anon role" }
+func (supabaseOpenSchema) Name() string { return "Supabase tables open to everyone" }
 
 var (
 	reSupabaseURL    = regexp.MustCompile(`https://([a-z0-9-]{20,40})\.supabase\.(?:co|in)`)
@@ -43,7 +43,11 @@ var (
 
 func (c supabaseOpenSchema) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	projectURLs, anonKeys := extractSupabaseCreds(ctx, sc)
+	unanswered := sc.Recon.UnreadSources() // may name another project
 	if len(projectURLs) == 0 || len(anonKeys) == 0 {
+		if len(unanswered) > 0 {
+			return scancore.Incomplete(nil, unanswered), nil
+		}
 		return scancore.CheckResult{Skipped: true, SkipReason: "no Supabase URL+anon-key pair found in bundle"}, nil
 	}
 
@@ -54,7 +58,6 @@ func (c supabaseOpenSchema) Run(ctx context.Context, sc *scancore.ScanContext) (
 	}
 	hc := &http.Client{Timeout: 8 * time.Second}
 	var hits []hit
-	unanswered := sc.Recon.UnreadSources() // may name another project
 	for _, base := range projectURLs {
 		for _, anon := range anonKeys {
 			tables, probeURL, answered := probeSupabaseSchema(ctx, hc, base, anon)

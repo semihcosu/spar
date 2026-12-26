@@ -24,7 +24,7 @@ import (
 type leakedKeys struct{}
 
 func (leakedKeys) ID() string   { return "leak.credentials" }
-func (leakedKeys) Name() string { return "Leaked credentials in client-side code" }
+func (leakedKeys) Name() string { return "Leaked keys in pages and scripts" }
 
 func (c leakedKeys) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	if sc.Recon == nil {
@@ -63,12 +63,15 @@ func (c leakedKeys) Run(ctx context.Context, sc *scancore.ScanContext) (scancore
 		}
 	}
 
+	unanswered := sc.Recon.UnreadSources()
 	if len(sources) == 0 {
+		if len(unanswered) > 0 {
+			return scancore.Incomplete(nil, unanswered), nil
+		}
 		return scancore.CheckResult{Skipped: true, SkipReason: "no HTML or JS bodies available"}, nil
 	}
 
 	var findings []finding.Finding
-	unanswered := sc.Recon.UnreadSources()
 	seen := map[string]bool{} // catalogID|secret to dedupe across sources
 	gverify := newGoogleKeyVerifier()
 

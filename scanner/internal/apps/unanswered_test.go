@@ -22,6 +22,7 @@ const (
 	passes       = "passes"
 	fails        = "fails"
 	inconclusive = "inconclusive"
+	doesNotApply = "does not apply"
 )
 
 func run(t *testing.T, chk scancore.Check, siteURL string, scripts ...*assets.Asset) string {
@@ -44,6 +45,8 @@ func run(t *testing.T, chk scancore.Check, siteURL string, scripts ...*assets.As
 		t.Fatal(err)
 	}
 	switch {
+	case res.Skipped && !res.Incomplete:
+		return doesNotApply
 	case res.Skipped && len(res.Findings) == 0:
 		return inconclusive
 	case res.Skipped:
@@ -127,6 +130,10 @@ func TestBackendChecksNeedAnswers(t *testing.T) {
 		"supabase: open":                    {&supabaseOpenSchema{}, supabasePage, answer{200, schema}, nil, fails},
 		"supabase: rate limited":            {&supabaseOpenSchema{}, supabasePage, answer{429, ""}, nil, inconclusive},
 		"supabase: no connection":           {&supabaseOpenSchema{}, supabasePage, answer{}, nil, inconclusive},
+		"firebase: none named":              {&firebaseRealtimeOpen{}, "", answer{}, nil, doesNotApply},
+		"firebase: none, a script failed":   {&firebaseRealtimeOpen{}, "", answer{}, []*assets.Asset{broken}, inconclusive},
+		"supabase: none named":              {&supabaseOpenSchema{}, "", answer{}, nil, doesNotApply},
+		"supabase: none, a script failed":   {&supabaseOpenSchema{}, "", answer{}, []*assets.Asset{broken}, inconclusive},
 		"supabase: closed, a script failed": {&supabaseOpenSchema{}, supabasePage, answer{401, ""}, []*assets.Asset{broken}, inconclusive},
 	} {
 		t.Run(name, func(t *testing.T) {

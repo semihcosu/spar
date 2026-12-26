@@ -6,7 +6,9 @@ package scanner
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/swiftmade/spar/scanner/finding"
@@ -237,19 +239,26 @@ func runChecks(ctx context.Context, sc *scancore.ScanContext, all []scancore.Che
 			sc.Emit(report.Event{Kind: report.EventCheckStart, CheckID: chk.ID()})
 			res, err := chk.Run(ctx, &scLocal)
 			// Past the deadline recon and the check may both have been cut short.
-			if ctx.Err() != nil && !res.Skipped {
-				res.Skipped, res.SkipReason = true, "the scan ran out of time"
+			if ctx.Err() != nil && !res.Incomplete {
+				res.Skipped, res.Incomplete, res.SkipReason = true, true, "the scan ran out of time"
 				res.Findings = slices.DeleteFunc(res.Findings, func(f finding.Finding) bool { return f.Outcome == finding.OutcomePass })
 			}
-			resultCh <- checkOutcome{id: chk.ID(), res: res, err: err}
+			if err != nil {
+				res = scancore.CouldNotLook("the check failed: " + err.Error())
+			}
+			if strings.HasPrefix(res.SkipReason, scancore.NoAnswer) && sc.HTTP.DeniesAll() {
+				res.SkipReason += " (the site answers 403 to every unknown address, so it may be blocking spar)"
+			}
+			res.SkipReason = bareURLs(res.SkipReason)
+			resultCh <- checkOutcome{id: chk.ID(), name: chk.Name(), res: res, err: err}
 		}()
 	}
 
 	for range filtered {
 		out := <-resultCh
 		if out.err != nil {
-			sc.Emit(report.Event{Kind: report.EventError, CheckID: out.id, Err: out.err.Error()})
-			sc.Emit(report.Event{Kind: report.EventCheckEnd, CheckID: out.id})
+			sc.Emit(report.Event{Kind: report.EventError, CheckID: out.id, Err: bareURLs(out.err.Error())})
+			sc.Emit(checkEnd(out))
 			continue
 		}
 		if out.res.Skipped {
@@ -270,16 +279,24 @@ func runChecks(ctx context.Context, sc *scancore.ScanContext, all []scancore.Che
 			fcopy := f
 			sc.Emit(report.Event{Kind: report.EventFinding, CheckID: out.id, Finding: &fcopy})
 		}
-		sc.Emit(report.Event{Kind: report.EventCheckEnd, CheckID: out.id, Skipped: out.res.Skipped, SkipNote: out.res.SkipReason})
+		sc.Emit(checkEnd(out))
 	}
 
 	return summary
 }
 
 type checkOutcome struct {
-	id  string
-	res scancore.CheckResult
-	err error
+	id   string
+	name string
+	res  scancore.CheckResult
+	err  error
+}
+
+func checkEnd(o checkOutcome) report.Event {
+	return report.Event{
+		Kind: report.EventCheckEnd, CheckID: o.id, CheckName: o.name,
+		Skipped: o.res.Skipped, SkipNote: o.res.SkipReason, Incomplete: o.res.Incomplete,
+	}
 }
 
 // mergeSummary folds one summary into another. Used to roll up the generic-
@@ -320,6 +337,26 @@ func filterFn(only, skip []string) func(id string) bool {
 		}
 		return true
 	}
+}
+
+var urlInText = regexp.MustCompile(`(?i)(https?://)([^\s"'<>]+)`)
+
+// bareURLs cuts the URLs in a message down to scheme, host and path. The rest
+// can hold passwords and tokens, and the message is stored and shown.
+func bareURLs(s string) string {
+	return urlInText.ReplaceAllStringFunc(s, func(u string) string {
+		m := urlInText.FindStringSubmatch(u)
+		rest := strings.TrimRight(m[2], ",.;:)")
+		end := m[2][len(rest):]
+		if i := strings.IndexAny(rest, "?#"); i >= 0 {
+			rest = rest[:i]
+		}
+		host, path, _ := strings.Cut(rest, "/")
+		if path != "" || strings.HasSuffix(rest, "/") {
+			path = "/" + path
+		}
+		return m[1] + host[strings.LastIndex(host, "@")+1:] + path + end
+	})
 }
 
 // homeReachable reports whether the site is up over either scheme. A 404 or

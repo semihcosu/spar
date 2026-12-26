@@ -29,7 +29,7 @@ func wordpressChecks() []scancore.Check {
 type wpUserEnum struct{}
 
 func (wpUserEnum) ID() string   { return "wordpress.user-enum" }
-func (wpUserEnum) Name() string { return "WordPress user enumeration via /wp-json" }
+func (wpUserEnum) Name() string { return "WordPress user list" }
 
 func (c wpUserEnum) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	url := sc.TargetURL() + "/wp-json/wp/v2/users"
@@ -100,7 +100,7 @@ func extractUserNames(body []byte, max int) []string {
 type wpXMLRPC struct{}
 
 func (wpXMLRPC) ID() string   { return "wordpress.xmlrpc" }
-func (wpXMLRPC) Name() string { return "WordPress XML-RPC reachable" }
+func (wpXMLRPC) Name() string { return "WordPress XML-RPC" }
 
 func (c wpXMLRPC) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	url := sc.TargetURL() + "/xmlrpc.php"
@@ -262,7 +262,7 @@ func looksLikeWPConfig(body []byte) bool {
 type wpUploadsListing struct{}
 
 func (wpUploadsListing) ID() string   { return "wordpress.dir-listing" }
-func (wpUploadsListing) Name() string { return "WordPress directory listing exposed" }
+func (wpUploadsListing) Name() string { return "WordPress directory listing" }
 
 func (c wpUploadsListing) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.CheckResult, error) {
 	paths := []string{

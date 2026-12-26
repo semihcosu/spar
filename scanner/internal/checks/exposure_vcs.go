@@ -13,7 +13,7 @@ import (
 type vcsExposed struct{}
 
 func (vcsExposed) ID() string   { return "exposure.vcs-files" }
-func (vcsExposed) Name() string { return "Version-control / editor files exposed" }
+func (vcsExposed) Name() string { return "Version-control and editor files" }
 
 var vcsCandidates = []struct {
 	path        string
