@@ -18,10 +18,11 @@ type Reason = (typeof alerts.$inferSelect)['reason'];
 
 /**
  * Tells the team about news only. A finding alerts once per reason: when it is critical, and when it is
- * exploited in the wild (CISA KEV), including when KEV adds it later. It does not alert when it is part of
- * an asset's baseline (see FindingsStore.apply), when it was there before alerts existed (migration 0008), or
- * when its issue is ignored. One message per run, grouped by issue; alerts that could not be delivered are
- * retried for a day and then dropped, so a webhook set up later does not flush old news.
+ * exploited in the wild (CISA KEV), including when KEV adds it later. It alerts again each time a scan finds it
+ * back after it was fixed, or marked so, but not when a person reopens it or an ignore expires. It does not alert
+ * when it is part of an asset's baseline (see FindingsStore.apply), when it was there before alerts existed
+ * (migration 0008), or when its issue is ignored. One message per run, grouped by issue; alerts that could not
+ * be delivered are retried for a day and then dropped, so a webhook set up later does not flush old news.
  */
 @Injectable()
 export class AlertsService {
@@ -63,6 +64,7 @@ export class AlertsService {
         file: findings.file,
         vulnerabilityId: findings.vulnerabilityId,
         details: findings.details,
+        reopenedAt: findings.reopenedAt,
         exploited: vulnerabilityIntel.knownExploited,
       })
       .from(findings)
@@ -91,7 +93,7 @@ export class AlertsService {
       if (f.exploited) reasons.push('exploited');
       for (const reason of reasons) {
         if (recorded.has(`${f.assetId}\0${f.fingerprint}\0${reason}`)) continue;
-        rows.push({ assetId: f.assetId, fingerprint: f.fingerprint, reason, createdAt: now, baseline: assetId === f.assetId && isBaseline.has(f.fingerprint) });
+        rows.push({ assetId: f.assetId, fingerprint: f.fingerprint, reason, createdAt: now, baseline: assetId === f.assetId && isBaseline.has(f.fingerprint) && !f.reopenedAt });
       }
     }
     for (let i = 0; i < rows.length; i += 500) this.db.insert(alerts).values(rows.slice(i, i + 500)).onConflictDoNothing().run();
@@ -146,13 +148,14 @@ export class AlertsService {
         .all(),
       (p) => p.assetId,
     );
-    const issues = new Map<string, { assetId: number; issueKey: string; reasons: Set<Reason> }>();
+    const issues = new Map<string, { assetId: number; issueKey: string; reasons: Set<Reason>; back: boolean }>();
     for (const a of pending) {
       const f = byFingerprint.get(`${a.assetId}\0${a.fingerprint}`);
       if (!f) continue; // fixed or ignored since
       const key = `${a.assetId}\0${f.issueKey}`;
-      const issue = issues.get(key) ?? { assetId: a.assetId, issueKey: f.issueKey, reasons: new Set<Reason>() };
+      const issue = issues.get(key) ?? { assetId: a.assetId, issueKey: f.issueKey, reasons: new Set<Reason>(), back: false };
       issue.reasons.add(a.reason);
+      issue.back ||= !!f.reopenedAt;
       issues.set(key, issue);
     }
     if (issues.size === 0) return null;
@@ -160,11 +163,12 @@ export class AlertsService {
       .sort((a, b) => Number(b.reasons.has('exploited')) - Number(a.reasons.has('exploited')))
       .map((i) => {
         const { title } = describeIssue(open.filter((f) => f.assetId === i.assetId && f.issueKey === i.issueKey));
-        const why = [i.reasons.has('exploited') && 'exploited in the wild', i.reasons.has('critical') && 'critical'].filter(Boolean).join(', ');
+        const why = [i.reasons.has('exploited') && 'exploited in the wild', i.reasons.has('critical') && 'critical', i.back && 'came back'].filter(Boolean).join(', ');
         const where = [names.get(i.assetId), ...(projectNames.get(i.assetId) ?? []).map((p) => p.name)].join(' · ');
         return `• *${why}* — ${title} — ${where} — <${this.config.url}/#/assets/${i.assetId}|open in spar>`;
       });
-    const head = `*spar: ${lines.length === 1 ? 'a new issue needs' : `${lines.length} new issues need`} attention*`;
+    const back = [...issues.values()].some((i) => i.back);
+    const head = `*spar: ${lines.length === 1 ? `${back ? 'an' : 'a new'} issue needs` : `${lines.length} ${back ? '' : 'new '}issues need`} attention*`;
     const shown = lines.slice(0, MAX_LINES);
     if (lines.length > MAX_LINES) shown.push(`…and ${lines.length - MAX_LINES} more in <${this.config.url}|spar>`);
     return [head, ...shown].join('\n');

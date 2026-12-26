@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { FreshnessService } from '../src/advisories/freshness.service.js';
 import { OsvService } from '../src/advisories/osv.service.js';
 import { AlertsService } from '../src/alerts/alerts.service.js';
@@ -13,7 +13,7 @@ import { createApp } from '../src/bootstrap.js';
 import { loadConfig } from '../src/config.js';
 import { FindingsStore } from '../src/scans/findings-store.js';
 import { IntelService } from '../src/scans/intel.service.js';
-import type { ScanResults } from '../src/scans/results.js';
+import type { NormalizedFinding, ScanResults } from '../src/scans/results.js';
 import { FakeGitHub } from './fake-github.js';
 
 const advisory = (id: string, pkg: [string, string], extra: object = {}) => ({
@@ -213,5 +213,120 @@ describe('advisories and alerts', () => {
     expect((await open()).some((i) => i.title.startsWith('lodash'))).toBe(false);
     expect(await overview()).toMatchObject({ urgent: { count: 0 }, week: { fixed: 1 } });
     expect((await agent.get('/api/projects')).body.unassigned.exploited).toBe(false);
+  });
+
+  describe('a finding that comes back', () => {
+    let id = 0;
+    let clock = 0;
+    const secret = (name: string): NormalizedFinding => ({ fingerprint: `secret:${name}`, issueKey: `single:secret:${name}`, kind: 'secret', tool: 'gitleaks', ruleId: 'acme-key', title: name, severity: 'critical', file: '.env', line: 1, vulnerabilityId: null, details: {} });
+    // Scans from an hour ago, a second apart: spar catching up on runs that all finished before it alerts on any.
+    const apply = (...found: NormalizedFinding[]) => store.apply(id, { completed: ['gitleaks', 'trivy'], failed: [], findings: found }, new Date(Date.now() - 3600_000 + ++clock * 1000), null);
+    const look = (...found: NormalizedFinding[]) => alerts.afterApply(id, apply(...found));
+    const decide = (action: string, name: string, extra = {}) => agent.post('/api/issues').send({ action, issues: [{ assetId: id, key: `single:secret:${name}` }], ...extra }).expect(200, { changed: 1 });
+
+    beforeEach(async () => {
+      id = Number(db.prepare("insert into assets (type, name) values ('repository', 'acme/back')").run().lastInsertRowid);
+      await look();
+      gh.alerts = [];
+    });
+
+    it('alerts again, once each time it returns', async () => {
+      await look(secret('key'));
+      expect(gh.alerts).toEqual([expect.stringMatching(/a new issue needs attention\*\n• \*critical\* — /)]);
+      for (const sent of [2, 3]) {
+        await look();
+        expect(gh.alerts).toHaveLength(sent - 1);
+        await look(secret('key'));
+        await look(secret('key'));
+        await alerts.evaluate();
+        expect(gh.alerts).toHaveLength(sent);
+        expect(gh.alerts.at(-1)).toMatch(/spar: an issue needs attention\*\n• \*critical, came back\* — /);
+      }
+    });
+
+    it('alerts when it was there at the first scan', async () => {
+      db.prepare('delete from asset_sources where asset_id = ?').run(id);
+      await look(secret('key'));
+      expect(gh.alerts).toEqual([]);
+      await look();
+      await look(secret('key'));
+      expect(gh.alerts).toHaveLength(1);
+    });
+
+    it('alerts when it came back before the first scan was looked at', async () => {
+      db.prepare('delete from asset_sources where asset_id = ?').run(id);
+      const first = apply(secret('key'));
+      apply();
+      apply(secret('key'));
+      await alerts.afterApply(id, first);
+      expect(gh.alerts).toHaveLength(1);
+    });
+
+    it('alerts when it is exploited in the wild', async () => {
+      const cve: NormalizedFinding = { ...secret('cve'), kind: 'dependency', tool: 'trivy', severity: 'high', vulnerabilityId: 'CVE-2021-23337', details: { ecosystem: 'npm', package: 'lodash', installedVersion: '4.17.20' } };
+      await look(cve);
+      await look();
+      await look(cve);
+      await look(cve);
+      expect(gh.alerts).toHaveLength(2);
+      expect(gh.alerts[1]).toContain('*exploited in the wild, came back*');
+    });
+
+    it('alerts when a scan contradicts a person who marked it fixed, but not when a person reopens it', async () => {
+      await look(secret('key'));
+      await decide('fixed', 'key');
+      await decide('reopen', 'key');
+      await look(secret('key'));
+      expect(gh.alerts).toHaveLength(1);
+      await decide('fixed', 'key');
+      clock += 7200; // a scan from after the mark
+      await look(secret('key'));
+      await decide('ignore', 'key', { reason: 'Test key' });
+      await decide('reopen', 'key');
+      await look(secret('key'));
+      expect(gh.alerts).toHaveLength(2);
+    });
+
+    it('stays quiet while an ignore rule covers it, and when an ignore expires', async () => {
+      await look(secret('one'), secret('two'));
+      await look(secret('two'));
+      await decide('ignore', 'two', { reason: 'Test keys', scope: 'file' });
+      await look(secret('one'), secret('two'));
+      const statuses = () => db.prepare('select status from findings where asset_id = ?').pluck().all(id);
+      expect(statuses()).toEqual(['ignored', 'ignored']);
+      db.prepare('update ignore_rules set until = 1 where asset_id = ?').run(id);
+      db.prepare('update findings set ignored_until = 1 where asset_id = ?').run(id);
+      await alerts.evaluate();
+      expect(statuses()).toEqual(['open', 'open']);
+      expect(gh.alerts).toHaveLength(1);
+    });
+
+    it('alerts on the daily run when spar stopped before it could', async () => {
+      await look(secret('key'));
+      apply();
+      apply(secret('key'));
+      await alerts.evaluate();
+      expect(gh.alerts).toHaveLength(2);
+    });
+
+    it('retries for a day, as one alert, and then drops it', async () => {
+      const refuse = () => gh.failures.push({ match: /^POST \/hooks\/alerts$/, status: 500, message: 'down', times: 1 });
+      await look(secret('key'));
+      await look();
+      refuse();
+      await look(secret('key'));
+      expect(gh.alerts).toHaveLength(1);
+      await look(); // fixed and back again before the first return was delivered
+      await look(secret('key'));
+      await look(secret('key'));
+      expect(gh.alerts).toHaveLength(2);
+
+      await look();
+      refuse();
+      await look(secret('key'));
+      db.prepare('update alerts set created_at = created_at - 90000 where asset_id = ?').run(id);
+      await look(secret('key'));
+      expect(gh.alerts).toHaveLength(2);
+    });
   });
 });

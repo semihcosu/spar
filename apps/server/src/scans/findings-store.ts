@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { DB, type Db } from '../db/db.module.js';
-import { assetSources, findings, packages } from '../db/schema.js';
+import { alerts, assetSources, findings, packages } from '../db/schema.js';
 import { ignoredBy, ruleFinder } from './ignore-rules.js';
 import type { ScanResults } from './results.js';
 
@@ -26,6 +26,7 @@ export class FindingsStore {
    *
    * New findings are baseline when their source (tool, check, agent area) has never completed on this asset
    * before: a first scan, or a newly added check, describes the asset as it is, and is not news to alert on.
+   * A finding this look reopens is news again, so what was recorded about alerting on it is forgotten.
    */
   apply(assetId: number, results: ScanResults, at: Date, runId: number | null, { rematch = false } = {}): Applied {
     return this.db.transaction((tx) => {
@@ -103,6 +104,8 @@ export class FindingsStore {
             })
             .where(eq(findings.id, known.id))
             .run();
+          // Its return is news. Forgotten here, not by comparing times later: a scan can be older than the alert it follows.
+          if (back && !rule) tx.delete(alerts).where(and(eq(alerts.assetId, assetId), eq(alerts.fingerprint, f.fingerprint))).run();
         }
       }
       for (let i = 0; i < unchanged.length; i += 500) {

@@ -534,7 +534,7 @@ export const ALERT_REASONS = ['critical', 'exploited'] as const;
 /**
  * Each finding alerts at most once per reason (a critical finding; a finding exploited in the wild), so a new
  * critical CVE in a package that already has an issue is still news. Baseline rows are recorded unsent and
- * never go out. Messages group findings by issue.
+ * never go out. A finding's rows are deleted when a scan reopens it. Messages group findings by issue.
  */
 export const alerts = sqliteTable(
   'alerts',
