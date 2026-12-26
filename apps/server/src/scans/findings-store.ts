@@ -24,7 +24,8 @@ export class FindingsStore {
    *
    * A leaked secret that is gone from the code still works until someone rotates it, which no scan can see. So it
    * stays open, with `goneAt`, until a person marks it fixed. One that is only in git history is the same from the
-   * start. It stays in history when it is rotated, so seeing it there never reopens it, and never undoes an ignore.
+   * start. It stays in history when it is rotated, so seeing it there never undoes what a person decided. It does
+   * reopen, once, what earlier versions of spar closed by themselves.
    *
    * "Marked fixed" is a claim this look settles: gone confirms it, still there reopens the finding. Only a look
    * from after the claim can: not an older scan arriving late, nor `rematch`, the same packages held against newer advisories.
@@ -46,6 +47,7 @@ export class FindingsStore {
             status: findings.status,
             justification: findings.justification,
             markedFixedAt: findings.markedFixedAt,
+            fixedNote: findings.fixedNote,
             tool: findings.tool,
             issueKey: findings.issueKey,
             title: findings.title,
@@ -144,8 +146,24 @@ export class FindingsStore {
       for (const f of results.history ?? []) {
         if (seen.has(f.fingerprint)) continue;
         const known = existing.get(f.fingerprint);
-        if (!known) add(f, at);
-        else if (known.status !== 'fixed') tx.update(findings).set({ file: f.file, line: f.line, details: f.details, seenOutsideTests: outside.has(f.fingerprint) || null }).where(eq(findings.id, known.id)).run();
+        if (!known) {
+          add(f, at);
+          continue;
+        }
+        const remembered = { seenOutsideTests: outside.has(f.fingerprint) || null };
+        const content = { file: f.file, line: f.line, details: f.details, ...remembered };
+        if (known.status === 'fixed') {
+          // Neither a mark nor a note: an earlier version of spar closed it, just because it left the code.
+          if (known.markedFixedAt || known.fixedNote) continue;
+          const rule = ruleFor(f);
+          tx.update(findings)
+            .set({ ...content, tool: f.tool, status: 'open', fixedAt: null, reopenedAt: null, goneAt: at, ...(rule && ignoredBy(rule)) })
+            .where(eq(findings.id, known.id))
+            .run();
+        } else {
+          // Without a look at the code of its own, this leaves alone what a newer one found there.
+          tx.update(findings).set(known.goneAt || completed.has('gitleaks') ? content : remembered).where(eq(findings.id, known.id)).run();
+        }
       }
       const firstRuns = results.completed.filter((s) => !completedBefore.has(s));
       if (firstRuns.length) tx.insert(assetSources).values(firstRuns.map((source) => ({ assetId, source, firstCompletedAt: at }))).run();

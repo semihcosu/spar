@@ -6,6 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import Database from 'better-sqlite3';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { AlertsService } from '../src/alerts/alerts.service.js';
 import { createApp } from '../src/bootstrap.js';
 import { loadConfig } from '../src/config.js';
 import { FindingsStore } from '../src/scans/findings-store.js';
@@ -36,7 +37,7 @@ describe('leaked secrets', () => {
     app.get(FindingsStore).apply(id, { completed: ['gitleaks'], failed: [], findings: found, ...extra }, new Date(Date.now() + ++clock * HOUR), null);
   /** One that looked through git history too, as the weekly one does. */
   const fullScan = (found: NormalizedFinding[], history: NormalizedFinding[]) => scan(found, { completed: ['gitleaks', HISTORY_TOOL], history });
-  const list = async (status: string) => (await agent.get(`/api/assets/${id}?status=${status}`).expect(200)).body.issues.flatMap((i: { findings: unknown[] }) => i.findings) as Array<{ title: string; goneAt: string | null; reopenedAt: string | null; markedFixedAt: string | null; ignoredReason: string | null; tool: string; details: Record<string, unknown> }>;
+  const list = async (status: string) => (await agent.get(`/api/assets/${id}?status=${status}`).expect(200)).body.issues.flatMap((i: { findings: unknown[] }) => i.findings) as Array<{ title: string; goneAt: string | null; reopenedAt: string | null; markedFixedAt: string | null; ignoredReason: string | null; tool: string; file: string | null; details: Record<string, unknown> }>;
   const titles = async (status: string) => (await list(status)).map((f) => f.title).sort();
   const decide = (action: string, name: string, extra = {}) => agent.post('/api/issues').send({ action, issues: [{ assetId: id, key: secret(name).issueKey }], ...extra }).expect(200, { changed: 1 });
 
@@ -128,11 +129,46 @@ describe('leaked secrets', () => {
       expect((await list('open'))[0].goneAt).toEqual(expect.any(String));
     });
 
-    it('stay fixed when an earlier version of spar closed them by itself', async () => {
+  });
+
+  describe('closed by an earlier version of spar', () => {
+    /** As that version left a secret it no longer saw, or one marked fixed that a scan then confirmed. */
+    const closed = (note: string | null = null) => {
       scan([secret('a')]);
-      db.prepare("update findings set status = 'fixed', fixed_at = 1").run();
-      scan([]);
+      db.prepare("update findings set status = 'fixed', fixed_at = 1, fixed_note = ?").run(note);
+    };
+
+    it('stay fixed as long as nobody finds them', async () => {
+      closed();
+      fullScan([], []);
       expect((await list('fixed'))[0]).toMatchObject({ title: 'a', goneAt: null });
+    });
+
+    it('open again when they are in git history, once, and did not come back', async () => {
+      closed();
+      const applied = fullScan([], [old('a', 'src/pay.ts')]);
+      expect(await list('open')).toMatchObject([{ title: 'a', tool: HISTORY_TOOL, file: 'src/pay.ts', goneAt: expect.any(String), fixedAt: null, reopenedAt: null, details: { history: { commit: 'c'.repeat(40) } } }]);
+      await app.get(AlertsService).afterApply(id, applied);
+      expect(db.prepare('select count(*) n from alerts').get()).toEqual({ n: 0 });
+      await decide('fixed', 'a');
+      fullScan([], [old('a', 'src/pay.ts')]);
+      fullScan([], [old('a', 'src/pay.ts')]);
+      expect(await titles('fixed')).toEqual(['a']);
+    });
+
+    it('stay fixed when a note shows that a person did it', async () => {
+      closed('Rotated');
+      fullScan([], [old('a')]);
+      expect(await titles('fixed')).toEqual(['a']);
+    });
+
+    it('are ignored when a rule covers them', async () => {
+      scan([secret('b', 'old/keys.env')]);
+      await decide('ignore', 'b', { reason: 'Fake keys', scope: 'file' });
+      scan([secret('a')]);
+      db.prepare("update findings set status = 'fixed', fixed_at = 1 where title = 'a'").run();
+      fullScan([], [old('a', 'old/keys.env')]);
+      expect(await titles('ignored')).toEqual(['a', 'b']);
     });
   });
 
@@ -177,6 +213,18 @@ describe('leaked secrets', () => {
       scan([secret('a'), secret('b')]);
       expect(await list('open')).toMatchObject([{ title: 'a', tool: 'gitleaks', goneAt: null, reopenedAt: expect.any(String) }]);
       expect(await titles('ignored')).toEqual(['b']);
+    });
+
+    it('say nothing about what is in the code now when that look is an older one', async () => {
+      scan([secret('a'), secret('b')]);
+      scan([secret('b')]);
+      const [a, b] = await list('open');
+      scan([], { completed: [HISTORY_TOOL], history: [old('a', 'src/a.ts'), old('b', 'src/b.ts'), old('c')] });
+      expect(await list('open')).toMatchObject([
+        { title: 'a', goneAt: a.goneAt, details: { history: { commit: 'c'.repeat(40) }, locations: [{ file: 'src/a.ts' }] } },
+        { title: 'b', goneAt: null, file: b.file, details: b.details },
+        { title: 'c', goneAt: expect.any(String) },
+      ]);
     });
 
     it('stay open when history no longer has them: rewriting it does not rotate anything', async () => {

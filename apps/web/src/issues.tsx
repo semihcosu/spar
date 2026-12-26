@@ -30,7 +30,7 @@ const PROMPT_LABEL = 'Copy prompt for AI agent';
 
 /** Fixed because someone said so, which no scan has confirmed yet. For a secret none ever will. */
 const isMarkedFixed = (i: Issue) => i.findings.some((f) => f.status === 'fixed' && f.markedFixedAt);
-/** A secret spar never saw in the code itself. */
+/** A secret spar never saw in the code itself, or had closed by itself before it looked through history. */
 const onlyInHistory = (f: Finding) => f.tool === 'gitleaks-history';
 /** What can be decided from a list: anything open or ignored; of the fixed, only what a person marked so. */
 const selectable = (i: Issue) => i.findings[0].status !== 'fixed' || isMarkedFixed(i);
