@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/internal/mask"
 	"github.com/swiftmade/spar/scanner/internal/scancore"
 )
 
@@ -72,7 +73,7 @@ func (c graphqlIntrospection) Run(ctx context.Context, sc *scancore.ScanContext)
 		ev := endpointVerdict{
 			URL:         probe,
 			Status:      resp.Status,
-			BodyPreview: previewBody(resp.Body, 200),
+			BodyPreview: mask.Schema(resp.Body, 200),
 		}
 		switch verdict {
 		case graphqlIntrospectionOpen:

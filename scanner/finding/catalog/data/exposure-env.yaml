@@ -13,7 +13,8 @@ states:
     title: "Your /.env file is downloadable from the public internet"
     subtitle: "{{.URL}} returns the contents of a real .env file."
     why: |
-      `{{.URL}}` returned what looks like a `.env`:
+      `{{.URL}}` returned what looks like a `.env` (values masked here, not on
+      your site):
 
           {{.BodyPreview}}
 
@@ -38,7 +39,7 @@ states:
 
       ## Evidence
       - URL: {{.URL}}
-      - Body preview (treat as compromised): {{.BodyPreview}}
+      - Body preview, values masked by the scanner (treat them as compromised): {{.BodyPreview}}
 
       ## 1. Autonomous (do first)
       - Find why `.env` reached production: Dockerfile, `.dockerignore`, CI

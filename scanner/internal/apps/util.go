@@ -2,6 +2,7 @@ package apps
 
 import (
 	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/internal/mask"
 	"github.com/swiftmade/spar/scanner/internal/scancore"
 )
 
@@ -49,24 +50,7 @@ func probeHitsWithBodyPreview(previewBytes int) scancore.ProbeExtractFunc {
 	}
 }
 
-// previewBody returns a stripped, single-line preview of the first n bytes
-// of `body` suitable for evidence: newlines/tabs collapsed to spaces, other
-// control characters dropped. Single source of truth for "a peek at what
-// came back" surfaces in findings.
-func previewBody(body []byte, n int) string {
-	if len(body) > n {
-		body = body[:n]
-	}
-	out := make([]byte, 0, len(body))
-	for _, b := range body {
-		switch {
-		case b == '\n' || b == '\r' || b == '\t':
-			out = append(out, ' ')
-		case b < 0x20:
-			// Drop other control characters.
-		default:
-			out = append(out, b)
-		}
-	}
-	return string(out)
-}
+// previewBody returns the first n characters of body on one line, with the
+// values in it masked: a peek at what came back, for evidence. Findings are
+// stored and shared, so nothing from a response goes into one unmasked.
+func previewBody(body []byte, n int) string { return mask.Preview(body, n) }
