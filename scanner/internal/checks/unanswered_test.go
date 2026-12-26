@@ -93,6 +93,7 @@ func TestNoHTTPSNeedsProof(t *testing.T) {
 		"browsers will not open": {&recon.ResponseInfo{Error: "certificate has expired", Failure: recon.FailureTLS}, fails},
 		"redirects to http":      {&recon.ResponseInfo{Status: 200, FinalURL: "http://example.com/"}, fails},
 		"timed out":              {&recon.ResponseInfo{Error: "timeout"}, inconclusive},
+		"403 to everything":      {&recon.ResponseInfo{Status: 403, Forbidden: true}, passes},
 	} {
 		if got := run(t, &httpsAvailable{}, home(tc.https, plain), nil, nil); got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
@@ -136,14 +137,16 @@ func TestCORSNeedsAnAnswer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status int
 		allow  bool
+		home   recon.ResponseInfo
 		want   string
 	}{
-		"no CORS headers":       {200, false, passes},
-		"probe answered 429":    {429, false, inconclusive},
-		"probe answered 503":    {503, false, inconclusive},
-		"reflected origin":      {200, true, fails},
-		"reflected, even so":    {503, true, fails},
-		"a 404 is still a look": {404, false, passes},
+		"no CORS headers":       {200, false, recon.ResponseInfo{Status: 200}, passes},
+		"probe answered 429":    {429, false, recon.ResponseInfo{Status: 200}, inconclusive},
+		"probe answered 503":    {503, false, recon.ResponseInfo{Status: 200}, inconclusive},
+		"reflected origin":      {200, true, recon.ResponseInfo{Status: 200}, fails},
+		"reflected, even so":    {503, true, recon.ResponseInfo{Status: 200}, fails},
+		"a 404 is still a look": {404, false, recon.ResponseInfo{Status: 200}, passes},
+		"403 to everything":     {403, false, recon.ResponseInfo{Status: 403, Forbidden: true}, inconclusive},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tc.allow {
@@ -152,7 +155,8 @@ func TestCORSNeedsAnAnswer(t *testing.T) {
 			}
 			w.WriteHeader(tc.status)
 		}))
-		if got := run(t, &corsMisconfig{}, home(&recon.ResponseInfo{URL: srv.URL, Status: 200}, nil), nil, nil); got != tc.want {
+		tc.home.URL = srv.URL
+		if got := run(t, &corsMisconfig{}, home(&tc.home, nil), nil, nil); got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
 		}
 		srv.Close()

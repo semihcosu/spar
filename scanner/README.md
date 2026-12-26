@@ -173,7 +173,8 @@ Everything outbound goes through `internal/httpclient.Client`. It has:
 - A custom dialer that routes through our own DNS resolver, not the OS one.
 - No retries. A 5xx, a 429 or a failed request is no answer: a check that got
   one may report what it found elsewhere, but never "all good"
-  (`scancore.Conclude`).
+  (`scancore.Conclude`). Nor is a 403 from a site that also answers 403 for a
+  path that cannot exist, asked once per scan (`httpclient.LearnForbidden`).
 
 If you're tempted to bypass the shared client, you're probably about to
 break the polite contract or duplicate a fetch. Don't.

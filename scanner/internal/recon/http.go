@@ -50,6 +50,7 @@ func gatherHTTPWithBlockDetect(ctx context.Context, host string, scheme string, 
 func gatherHTTP(ctx context.Context, host string, scheme string, client *httpclient.Client, out *HTTPInfo) {
 	out.Home = map[string]*ResponseInfo{}
 	out.Paths = map[string]*ResponseInfo{}
+	client.LearnForbidden(ctx, scheme+"://"+host)
 
 	// Home over both schemes — checks need to know if http:// works and where
 	// it redirects to, regardless of the configured target scheme.
@@ -102,6 +103,7 @@ func responseInfo(r *httpclient.Response) *ResponseInfo {
 		LatencyMS: r.Latency.Milliseconds(),
 		BytesRead: len(r.Body),
 		Truncated: r.Truncated,
+		Forbidden: r.Forbidden,
 	}
 	if r.Final != nil {
 		info.FinalURL = r.Final.String()

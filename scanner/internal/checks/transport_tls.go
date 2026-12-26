@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/internal/httpclient"
 	"github.com/swiftmade/spar/scanner/internal/recon"
 	"github.com/swiftmade/spar/scanner/internal/scancore"
 )
@@ -78,7 +79,7 @@ func (c httpsAvailable) Run(_ context.Context, sc *scancore.ScanContext) (scanco
 	ev := finding.Evidence{"Host": sc.TargetHost}
 
 	if httpsEndedOnHTTPS {
-		if !httpsResp.Answered() {
+		if !httpclient.AnsweredStatus(httpsResp.Status) { // a 403 to everything is still https
 			return scancore.Incomplete(nil, []string{httpsResp.URL}), nil
 		}
 		ev["HTTPSStatus"] = httpsResp.Status

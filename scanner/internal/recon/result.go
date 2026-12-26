@@ -157,6 +157,7 @@ type ResponseInfo struct {
 	SetCookies  []string
 	Error       string
 	Failure     Failure `json:",omitempty"` // what Error proves about the site
+	Forbidden   bool    `json:",omitempty"` // as in httpclient.Response
 	Truncated   bool
 	ContentType string
 }
@@ -172,7 +173,7 @@ const (
 
 // Answered is httpclient.Response.Answered for what recon recorded.
 func (r *ResponseInfo) Answered() bool {
-	return r != nil && r.Error == "" && httpclient.AnsweredStatus(r.Status)
+	return r != nil && r.Error == "" && !r.Forbidden && httpclient.AnsweredStatus(r.Status)
 }
 
 // TechCategory groups detected technologies for the report's "What we

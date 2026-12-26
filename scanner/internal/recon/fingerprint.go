@@ -36,6 +36,13 @@ func detectFingerprint(ctx context.Context, client *httpclient.Client, info *HTT
 	fp := Fingerprint{}
 
 	home := info.HomePage()
+	// A page that denies us can still name its software (Jenkins does), and
+	// what is detected here only adds checks.
+	for _, scheme := range []string{"https", "http"} {
+		if h := info.Home[scheme]; home == nil && h != nil && h.Forbidden {
+			home = h
+		}
+	}
 	if home == nil {
 		return fp
 	}

@@ -322,15 +322,21 @@ func filterFn(only, skip []string) func(id string) bool {
 	}
 }
 
-// homeReachable reports whether either scheme gave a usable home page. A 404
-// or 403 counts; a 5xx does not, as a site that is down says nothing about
+// homeReachable reports whether the site is up over either scheme. A 404 or
+// 403 counts; a 5xx does not, as a site that is down says nothing about
 // what it serves when it is up. One working scheme is enough: checks that need
-// the other one end as skipped.
+// the other one end as skipped. So do those that need a page when the site
+// answers 403 to everything; its certificate and DNS can still be judged.
 func homeReachable(r *recon.Result) bool {
 	if r == nil {
 		return false
 	}
-	return r.HTTP.Home["https"].Answered() || r.HTTP.Home["http"].Answered()
+	for _, home := range r.HTTP.Home {
+		if home.Answered() || home != nil && home.Forbidden {
+			return true
+		}
+	}
+	return false
 }
 
 // homeError says why a given scheme gave no usable home page, or "" if recon

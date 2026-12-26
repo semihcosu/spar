@@ -101,7 +101,7 @@ func (c corsMisconfig) Run(ctx context.Context, sc *scancore.ScanContext) (scanc
 	}
 	f.CheckID = c.ID()
 	var unanswered []string
-	if !httpclient.AnsweredStatus(resp.StatusCode) {
+	if httpsResp.Forbidden || !httpclient.AnsweredStatus(resp.StatusCode) {
 		unanswered = append(unanswered, httpsResp.URL)
 	}
 	return scancore.Conclude(f, unanswered), nil

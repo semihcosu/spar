@@ -224,6 +224,66 @@ func TestPassNeedsAnswers(t *testing.T) {
 	}
 }
 
+// A 403 says a file is not public, unless the site answers 403 whatever is asked: then it may be blocking the scanner.
+func TestForbiddenNeedsASiteThatCanSayNotFound(t *testing.T) {
+	home := body("text/html", "<h1>Acme</h1>")
+	denied := func(contentType, text string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(text))
+		}
+	}
+	forbidden := denied("text/html", "<h1>Forbidden</h1>")
+	jenkins := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Jenkins", "2.440")
+			w.WriteHeader(code)
+		}
+	}
+	const env, csp = "exposure.env", "headers.csp"
+
+	for name, tc := range map[string]struct {
+		site  site
+		other http.HandlerFunc // answers every other path
+		check string
+		want  string
+	}{
+		"only dotfiles are denied":        {site{"/": home, "/.env": forbidden}, status(404), env, passes},
+		"every path but the home page":    {site{"/": home}, forbidden, env, inconclusive},
+		"the home page is still judged":   {site{"/": home}, forbidden, csp, fails},
+		"every path, the home page too":   {site{}, forbidden, env, inconclusive},
+		"a denied home page is not judged": {site{}, forbidden, csp, inconclusive},
+		"a public file among the denied":  {site{"/": home, "/.env": body("text/plain", envFile)}, forbidden, env, fails},
+		"unknown whether it can say 404":  {site{"/": home, "/.env": forbidden}, status(503), env, inconclusive},
+		"file storage without listing":    {site{"/": home}, denied("application/xml", "<Error><Code>AccessDenied</Code></Error>"), env, passes},
+		"an API without that route":       {site{"/": home}, denied("application/json", `{"message":"Missing Authentication Token"}`), env, passes},
+		// Not aborted, as TLS and DNS say as much as ever. Inconclusive here because no DNS server listens.
+		"the other checks still run":      {site{}, forbidden, "dns.dmarc", inconclusive},
+		"Jenkins behind a login":          {site{"/login": jenkins(200)}, jenkins(403), "jenkins.exposed", fails},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var made []string // paths that cannot exist
+			rec := scan(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if h, ok := tc.site[r.URL.Path]; ok {
+					h(w, r)
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/spar-") {
+					made = append(made, r.URL.Path)
+				}
+				tc.other(w, r)
+			}), tc.check)
+			if got := verdict(t, rec, tc.check); got != tc.want {
+				t.Errorf("%s %s, want: %s", tc.check, got, tc.want)
+			}
+			if len(made) != 1 {
+				t.Errorf("asked for paths that cannot exist: %q, want one", made)
+			}
+		})
+	}
+}
+
 func TestSiteAnsweringOnlyServerErrorsIsUnreachable(t *testing.T) {
 	rec := scan(t, status(503), "exposure.env")
 	found := rec.findings()
@@ -345,6 +405,7 @@ func TestHomeReachable(t *testing.T) {
 		"https broken, http closed": {broken, refused, false},
 		"both broken":               {broken, broken, false},
 		"a 404 home is an answer":   {&recon.ResponseInfo{Status: 404}, refused, true},
+		"403 to everything":         {&recon.ResponseInfo{Status: 403, Forbidden: true}, refused, true},
 	} {
 		r := &recon.Result{HTTP: recon.HTTPInfo{Home: map[string]*recon.ResponseInfo{"https": tc.https, "http": tc.http}}}
 		if got := homeReachable(r); got != tc.want {
