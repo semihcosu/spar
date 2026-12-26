@@ -215,6 +215,24 @@ describe('advisories and alerts', () => {
     expect((await agent.get('/api/projects')).body.unassigned.exploited).toBe(false);
   });
 
+  it('drops the daily match of packages that a scan replaced while OSV was asked', async () => {
+    const upgraded = scan();
+    upgraded.findings = [];
+    upgraded.inventory = upgraded.inventory!.map((p) => (p.name === 'lodash' ? { ...p, version: '9.9.9' } : p));
+    await ingest(scan());
+    gh.alerts = [];
+    const rematch = osv.rematch.bind(osv);
+    const spy = vi.spyOn(osv, 'rematch').mockImplementationOnce(async (id) => {
+      const results = await rematch(id);
+      await ingest(upgraded);
+      return results;
+    });
+    await freshness.run();
+    spy.mockRestore();
+    expect((await open()).some((i) => i.title.startsWith('lodash'))).toBe(false);
+    expect(gh.alerts).toEqual([]);
+  });
+
   describe('a finding that comes back', () => {
     let id = 0;
     let clock = 0;
