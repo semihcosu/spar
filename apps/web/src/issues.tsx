@@ -537,14 +537,15 @@ function IssueDetail({ issue }: { issue: Issue }) {
       )}
       {first.status === 'open' && first.goneAt && (
         <p className="hint warn-text">
-          {onlyInHistory(first) ? 'Only in git history' : `No longer in the code since a scan ${ago(first.goneAt)}${first.details.history ? ', but still in git history' : ''}`}
+          {onlyInHistory(first) ? 'Only in git history.' : `A scan ${ago(first.goneAt)} no longer found it in the code${first.details.history ? ', but it is still in git history' : ''}.`}
           {first.details.history && (
             <>
-              , since commit <code>{first.details.history.commit.slice(0, 7)}</code>
-              {first.details.history.date && ` of ${date(first.details.history.date)}`}
+              {' '}
+              It was first committed in <code>{first.details.history.commit.slice(0, 7)}</code>
+              {first.details.history.date && ` on ${date(first.details.history.date)}`}.
             </>
-          )}
-          . It works until it is replaced and revoked. Was that done? Then mark it fixed.
+          )}{' '}
+          It works until it is replaced and revoked. Was that done? Then mark it fixed.
         </p>
       )}
       {expired && (
