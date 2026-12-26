@@ -1,37 +1,32 @@
 // Package mask takes the secrets out of what a site returned before any of it
 // goes into a finding. Findings are stored, shown, and pasted into AI agents.
 //
-// Preview is the default and masks every value it recognizes as one, whatever
-// its name: names are enough to know what to rotate. When in doubt, it masks.
+// Names are enough to know what to rotate. When in doubt, it masks. What it
+// hides is gone; to tell one leaked key from another, see redact in checks.
 package mask
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/swiftmade/spar/scanner/internal/leakpatterns"
 )
 
-const masked = "•••"
+// Masked stands for a value that was left out.
+const Masked = "•••"
 
 // maxInput is far more than any preview shows. Masking comes before cutting:
 // half a secret, or one whose opening quote was cut off, is not recognizable.
 const maxInput = 64 * 1024
 
-// Preview returns the first n characters of body on one line, with the values
-// of config files, code, JSON, YAML, TOML and logs masked.
-func Preview(body []byte, n int) string { return preview(body, n, values) }
-
-// Env is Preview for .env files, where everything but the names is masked.
+// Env returns the first n characters of a .env file on one line, with
+// everything but the names masked.
 func Env(body []byte, n int) string { return preview(body, n, env) }
 
-// GitConfig is Preview for .git/config. It keeps the settings known to be harmless.
+// GitConfig is Env for .git/config. It keeps the settings known to be harmless.
 func GitConfig(body []byte, n int) string { return preview(body, n, gitConfig) }
-
-// Schema is Preview for text whose values are the point and are not secret. It
-// masks only what Text does.
-func Schema(body []byte, n int) string { return preview(body, n, Text) }
 
 func preview(body []byte, n int, f func(string) string) string {
 	if len(body) > maxInput {
@@ -63,15 +58,24 @@ func cut(s string, n int) string {
 	return s
 }
 
+// secretName is what counts as the name of a secret, for the whole scanner. It
+// goes by whole parts of a name: api_key and apiKey, not keyword or author.
+// The server has the same words in apps/server/src/pentest/nuclei-output.ts
+// (SECRET_PART): keep them alike.
+const secretName = `\b(?:[\w.$-]*(?:password|passwd|passphrase|pwd|secret|token|credential|cookie|session|sessid|sessionid|signature|authorization|extraheader|(?:api|access|auth|app|client|private|secret|master|encryption|signing|license)key|(?:db|user|smtp|mail|ftp|admin)pass)` +
+	`|(?:[\w.$-]*[_.$-])?(?:pass|key|auth|salt|dsn|sid|sig|jwt)` +
+	`|[\w.$-]*[a-z0-9](?-i:Pass|Key|Auth|Salt|Dsn|Sid|Sig|Jwt))` +
+	`s?\d*(?:[_.$-][\w.$-]*|(?-i:[A-Z][a-z])[\w.$-]*)?`
+
 var (
 	rePEM = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----(?s:.*?)(?:-----END [A-Z0-9 ]*-----|\z)`)
 	// Up to the last @, for passwords that hold one.
 	reURLUser = regexp.MustCompile("(\\w[\\w+.-]*://)([^\\s\"'`<>]*)@")
 	reAuth    = regexp.MustCompile(`(?i)\b(?:bearer|basic)[ \t]+[\w+/.=~-]{8,}`)
 	// A telling name, and its value: a quoted one, else the rest of the line.
-	reNamed = regexp.MustCompile(`(?i)([\w.$-]*(?:pass|pwd|secret|token|[a-z_.-]key\b|credential|cookie|session|salt|signature|authorization|extraheader|dsn\b|_auth|auth[-_])[\w.$-]*` +
+	reNamed = regexp.MustCompile(`(?i)(` + secretName +
 		"[\"'`\\])]*[ \\t]*(?:=>|[=:>]|\\b(?:is|was)\\b)[ \\t]*)" +
-		`(` + masked + `|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s{\[][^\r\n]*)`)
+		`(` + Masked + `|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s{\[][^\r\n]*)`)
 	reWord = regexp.MustCompile(`[A-Za-z0-9_+-]{20,}`)
 	reHex  = regexp.MustCompile(`^[a-fA-F0-9]{32,}$`)
 )
@@ -79,28 +83,28 @@ var (
 // Text masks what is recognizable as a secret anywhere: private keys, known
 // kinds of tokens, credentials in URLs, and values with a telling name.
 func Text(s string) string {
-	s = rePEM.ReplaceAllString(s, masked)
+	s = rePEM.ReplaceAllString(s, Masked)
 	s = reURLUser.ReplaceAllStringFunc(s, func(m string) string {
 		p := reURLUser.FindStringSubmatch(m)
 		if p[2] == "git" {
 			return m
 		}
-		return p[1] + masked + "@"
+		return p[1] + Masked + "@"
 	})
-	s = reAuth.ReplaceAllString(s, masked)
+	s = reAuth.ReplaceAllString(s, Masked)
 	for _, p := range leakpatterns.All {
-		s = p.Regexp.ReplaceAllString(s, masked)
+		s = p.Regexp.ReplaceAllString(s, Masked)
 	}
 	s = reNamed.ReplaceAllStringFunc(s, func(m string) string {
 		p := reNamed.FindStringSubmatch(m)
 		if q := p[2][:1]; q == `"` || q == `'` {
-			return p[1] + q + masked + q
+			return p[1] + q + Masked + q
 		}
-		return p[1] + masked
+		return p[1] + Masked
 	})
 	return reWord.ReplaceAllStringFunc(s, func(w string) string {
 		if random(w) {
-			return masked
+			return Masked
 		}
 		return w
 	})
@@ -121,9 +125,9 @@ func Cookie(header string) string {
 	name, value, ok := strings.Cut(pair, "=")
 	switch {
 	case !ok:
-		pair = masked
+		pair = Masked
 	case value != "":
-		pair = name + "=" + masked
+		pair = name + "=" + Masked
 	}
 	if more {
 		return pair + ";" + attrs
@@ -147,7 +151,7 @@ func Nearby(code string) string {
 	for _, at := range reCodeWord.FindAllStringIndex(code, -1) {
 		word, after := code[at[0]:at[1]], code[at[1]:]
 		if !reName.MatchString(word) || random(word) || !reAssigns.MatchString(after) || rePadding.MatchString(after) {
-			word = masked
+			word = Masked
 		}
 		out.WriteString(code[end:at[0]] + word)
 		end = at[1]
@@ -181,14 +185,14 @@ func env(s string) string {
 			if line == "" {
 				return ""
 			}
-			return masked
+			return Masked
 		}
 		if strings.TrimSpace(line) == "" {
 			return line
 		}
 		p := reEnvLine.FindStringSubmatch(line)
 		if p == nil || random(p[2]) {
-			return masked
+			return Masked
 		}
 		value := p[4]
 		if value == "" {
@@ -201,7 +205,7 @@ func env(s string) string {
 		} else if strings.Contains(value, "-----BEGIN") && !strings.Contains(value, "-----END") {
 			ends = func(l string) bool { return strings.Contains(l, "-----END") }
 		}
-		return p[1] + p[2] + p[3] + masked
+		return p[1] + p[2] + p[3] + Masked
 	})
 }
 
@@ -240,138 +244,77 @@ func gitConfig(s string) string {
 		p := reGitSetting.FindStringSubmatch(line)
 		switch {
 		case p == nil:
-			return masked
+			return Masked
 		case gitHarmless[strings.ToLower(p[2])]:
 			return p[1] + Text(p[3])
 		}
-		return p[1] + masked
+		return p[1] + Masked
 	})
 }
 
+const maxSettings = 10
+
 var (
-	// "key: value" and "- value", at the start of a line.
-	reYAMLKey  = regexp.MustCompile(`^[ \t]*(?:- +)*[\w.$/-]+:(?:[ \t]+|\r?\n|$)`)
-	reYAMLItem = regexp.MustCompile(`^[ \t]*(?:- +)+`)
-	reDefine   = regexp.MustCompile(`(?i)\bdefine\(\s*$`)
-	reKey      = regexp.MustCompile(`^[\w.$/\[\]-]{1,40}$`)
-	reIsKey    = regexp.MustCompile(`^\s*(?::|=>)`)
-	reColon    = regexp.MustCompile(`^\s*:\s*`)
-	reEquals   = regexp.MustCompile(`^[=>]+[ \t]*`)
+	reSetting = regexp.MustCompile(`^\s*(?:- +)?(?:(?:export|var|public|protected|private|const)\s+)?` +
+		`(?:define\(\s*["'](\w{1,40})["']\s*,|["']?\$?([A-Za-z_][\w.-]{0,39})["']?\s*(?:=>|=|:\s))\s*[^\s=]`)
+	reComment = regexp.MustCompile(`^\s*(?:#|//|;|/?\*)`)
+	// The value goes on in the next lines, where anything can look like a setting.
+	reGoesOn = regexp.MustCompile(`<<<|"""|'''|-----BEGIN|(?:[|>][\d+-]*|\\)\s*(?:#.*)?\s*$`)
 )
 
-// values masks quoted strings, comments, and whatever follows =, => or a key's
-// colon. It does not parse any one language; it knows what values look like in
-// the ones that config files are written in.
-func values(s string) string {
-	s = rePEM.ReplaceAllString(s, masked)
-	var out strings.Builder
-	i := 0
-	keep := func(n int) { out.WriteString(s[i : i+n]); i += n }
-	drop := func(n int) { out.WriteString(masked); i += n }
-	line := func() int { // what is left of this one
-		if n := strings.IndexAny(s[i:], "\r\n"); n >= 0 {
-			return n
-		}
-		return len(s) - i
+// Settings names the settings in a config file, in whatever language, and shows
+// nothing else of it. It leaves out every line that is not clearly a name with
+// its whole value, and stops where a value goes on in the next line.
+func Settings(body []byte) string {
+	s := string(body[:min(len(body), maxInput)])
+	if strings.ContainsRune(s, 0) {
+		return "binary data"
 	}
-	// quoted or nested values are left to the loop
-	plain := func() bool { return i < len(s) && !strings.ContainsRune("\"'`{[\r\n", rune(s[i])) }
-
-	for i < len(s) {
-		rest := s[i:]
-		if i == 0 || s[i-1] == '\n' || s[i-1] == '\r' {
-			lead := reYAMLKey.FindString(rest)
-			if lead == "" {
-				lead = reYAMLItem.FindString(rest)
-			}
-			if lead = strings.TrimRight(lead, "\r\n"); lead != "" {
-				indent := len(lead) - len(strings.TrimLeft(lead, " \t-"))
-				keep(len(lead))
-				if plain() {
-					drop(line() + continued(s[i+line():], indent))
-				}
-				continue
-			}
+	var names []string
+	inComment := false
+	for line := range strings.Lines(s) {
+		if inComment || reComment.MatchString(line) {
+			inComment = (inComment || strings.Contains(line, "/*")) && !strings.Contains(line, "*/")
+			continue
 		}
-		spaced := i == 0 || strings.ContainsRune(" \t\r\n", rune(s[i-1]))
-		switch c := s[i]; {
-		case strings.HasPrefix(rest, "/*") && strings.Contains(rest[2:], "*/"):
-			out.WriteString("/* ")
-			drop(2 + strings.Index(rest[2:], "*/"))
-			out.WriteString(" ")
-			keep(2)
-		case spaced && c == '#':
-			out.WriteString("# ")
-			drop(line())
-		case spaced && strings.HasPrefix(rest, "//"):
-			out.WriteString("// ")
-			drop(line())
-		case c == '=':
-			keep(len(reEquals.FindString(rest)))
-			if strings.HasPrefix(s[i:], "<<<") { // PHP's text of several lines
-				drop(len(s) - i)
-			} else if plain() {
-				drop(line())
-			}
-		case strings.IndexByte("\"'`", c) >= 0 && (i == 0 || !wordChar(s[i-1])):
-			quote := string(c)
-			if triple := strings.Repeat(quote, 3); strings.HasPrefix(rest, triple) {
-				quote = triple
-			}
-			n := closing(rest[len(quote):], c)
-			if len(quote) == 3 {
-				n = strings.Index(rest[3:], quote)
-			}
-			if n < 0 {
-				keep(len(quote))
-				drop(len(s) - i)
-				break
-			}
-			after := rest[n+2*len(quote):]
-			isKey := reIsKey.MatchString(after)
-			if (isKey || reDefine.MatchString(s[max(0, i-20):i])) && reKey.MatchString(rest[len(quote):len(quote)+n]) || n == 0 {
-				keep(n + 2*len(quote))
-			} else {
-				keep(len(quote))
-				drop(n)
-				keep(len(quote))
-			}
-			if colon := reColon.FindString(after); colon != "" {
-				keep(len(colon))
-				if plain() {
-					if n := strings.IndexAny(s[i:], ",}]\r\n"); n >= 0 {
-						drop(n)
-					} else {
-						drop(len(s) - i)
-					}
-				}
-			}
-		default:
-			keep(1)
-		}
-	}
-	return Text(out.String())
-}
-
-// continued is how much of s, which starts at a line break, belongs to a YAML
-// value whose key is indented by this much: the lines indented further.
-func continued(s string, indent int) int {
-	n := 0
-	for n < len(s) {
-		text := strings.TrimLeft(s[n:], "\r\n")
-		blank := len(s) - n - len(text)
-		if len(text)-len(strings.TrimLeft(text, " \t")) <= indent {
+		if quoteOpen(line) || reGoesOn.MatchString(line) {
 			break
 		}
-		if end := strings.IndexAny(text, "\r\n"); end >= 0 {
-			n += blank + end
-		} else {
-			return len(s)
+		p := reSetting.FindStringSubmatch(line)
+		if p == nil {
+			continue
 		}
+		name := p[1] + p[2]
+		if random(name) || slices.Contains(names, name) {
+			continue
+		}
+		if len(names) == maxSettings {
+			names = append(names, "…")
+			break
+		}
+		names = append(names, name)
 	}
-	return n
+	if len(names) > 0 {
+		return "settings: " + strings.Join(names, ", ")
+	}
+	kind := "text"
+	if t := strings.TrimSpace(s); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+		kind = "JSON"
+	}
+	return kind + ", no setting names recognized"
 }
 
-func wordChar(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= utf8.RuneSelf
+// quoteOpen says whether a quote in line does not end there.
+func quoteOpen(line string) bool {
+	for {
+		i := strings.IndexAny(line, `"'`)
+		if i < 0 {
+			return false
+		}
+		end := closing(line[i+1:], line[i])
+		if end < 0 {
+			return true
+		}
+		line = line[i+end+2:]
+	}
 }

@@ -71,30 +71,35 @@ func TestGitConfig(t *testing.T) {
 	})
 }
 
-func TestPreview(t *testing.T) {
-	run(t, Preview, []maskCase{
-		{"wp-config", "<?php\n/** DB password: fake1 */\ndefine( 'DB_PASSWORD', 'fa\\'ke#2' ); // was fake3\ndefine(\"AUTH_KEY\", \"it's fake4\");\n$table_prefix = 'fk_';", "<?php /* ••• */ define( 'DB_PASSWORD', '•••' ); // ••• define(\"AUTH_KEY\", \"•••\"); $table_prefix = '•••';"},
-		{"joomla", "public $password = 'fake1';\npublic $debug = 0;", "public $password = '•••'; public $debug = •••"},
-		{"php array", "'password' => 'fake1', 'port' => 3306", "'password' => '•••', 'port' => •••"},
-		{"heredoc", "$key = <<<EOT\nfake1\nEOT;\n", "$key = •••"},
-		{"json", `{"activeProfiles":["prod"],"p":{"db.password":{"value":"fake1"},"pin": 1234,"on":true}}`, `{"activeProfiles":["•••"],"p":{"db.password":{"value":"•••"},"pin": •••,"on":•••}}`},
-		{"a json value that looks like the start of an object", `{"a":"{\"b\":\"fake1\"}"}`, `{"a":"•••"}`},
-		{"tokens as json keys", `{"fcm":{"` + strings.Repeat("Fake0", 12) + `":true}}`, `{"fcm":{"•••":•••}}`},
-		{"a json string cut off", `{"a":"fake1`, `{"a":"•••`},
-		{"yaml", "services:\n  - type: web\n    envVars:\n      - key: STRIPE_KEY\n        value: fake1 # fake2\n      - fake3", "services:   - type: •••     envVars:       - key: •••         value: •••       - •••"},
-		{"yaml block", "a:\n  value: |\n    fake1\n    fake2\n  b: fake3", "a:   value: •••   b: •••"},
-		{"toml", "[build.environment]\n  API_KEY = \"fake1\"\n  B = \"\"\"fa\"ke2\"\"\"\n  C = '''\nfake3'''", "[build.environment]   API_KEY = \"•••\"   B = \"\"\"•••\"\"\"   C = '''•••'''"},
-		{"netlify headers", "/admin/*\n  Basic-Auth: bob:fake1\n  X-Frame-Options: DENY", "/admin/*   Basic-Auth: •••   X-Frame-Options: •••"},
-		{"netlify redirects", "/old /new 301\n/api/* https://u:fake1@api.example.com/:splat 200", "/old /new 301 /api/* https://•••@api.example.com/:splat 200"},
-		{"php log", "[12-Jan-2026 14:01:42 UTC] PHP Warning:  Undefined variable $x in /var/www/a.php on line 3\n[12-Jan-2026 14:01:43 UTC] login bob password: fake1 fake2\nSELECT * FROM t WHERE pass = 'fake3'\n[user_pass] => fake4\nstring(5) \"fake5\"\n#0 /a.php(3): login('fake6')", "[12-Jan-2026 14:01:42 UTC] PHP Warning:  Undefined variable $x in /var/www/a.php on line 3 [12-Jan-2026 14:01:43 UTC] login bob password: ••• SELECT * FROM t WHERE pass = '•••' [user_pass] => ••• string(5) \"•••\" # •••"},
-		{"html", "<!DOCTYPE html><html lang=\"en\"><title>You're on Page not found at /x</title>", "<!DOCTYPE html><html lang=\"•••\"><title>You're on Page not found at /x</title>"},
-		{"plain text", "XML-RPC server accepts POST requests only.", "XML-RPC server accepts POST requests only."},
-		{"version", "Magento/2.4.6 (Community)", "Magento/2.4.6 (Community)"},
-		{"known tokens in prose", "leaked " + fakeToken + " here", "leaked ••• here"},
-		{"private key in prose", "x " + pemBegin + "\nFake\n" + pemEnd + " y", "x ••• y"},
-		{"private key cut off", "x " + pemBegin + "\nFake\nFake", "x •••"},
-		{"binary", "b0VIM 8.0\x00\x00bob\x00fake1", "(binary data)"},
+func TestSettings(t *testing.T) {
+	run(t, func(b []byte, _ int) string { return Settings(b) }, []maskCase{
+		{"wp-config", "<?php\n/**\n * You don't have to use the site\n * fake1: x\n */\ndefine( 'DB_PASSWORD', 'fa\\'ke#2' ); // was fake3\n/* one\nfake4: x\n*/\ndefine(\"AUTH_KEY\", \"it's fake`5\");\n$table_prefix = 'fk_';", "settings: DB_PASSWORD, AUTH_KEY, table_prefix"},
+		{"joomla", "class JConfig {\n\tpublic $password = 'fake1';\n\tpublic $debug = 0;\n}", "settings: password, debug"},
+		{"php array", "'password' => 'fake1',\n'port' => 3306,", "settings: password, port"},
+		{"json", "{\n  \"db.password\": \"fake1\",\n  \"nested\": {\n    \"pin\": 1234\n  }\n}", "settings: db.password, nested, pin"},
+		{"json on one line", `{"password":"fake1","x":"fake2"}`, "JSON, no setting names recognized"},
+		{"yaml", "services:\n  - type: web\n    envVars:\n      - key: STRIPE_KEY\n        value: fake1\n      - fake3", "settings: type, key, value"},
+		{"toml", "[build.environment]\r\n  API_KEY = \"fake1\"\r\n  B = 1\r\n", "settings: API_KEY, B"},
+		{"netlify headers", "/admin/*\n  Basic-Auth: bob:fake1\n  X-Frame-Options: DENY", "settings: Basic-Auth, X-Frame-Options"},
+		{"netlify redirects", "/old /new 301\n/api/* https://u:fake1@api.example.com/:splat 200", "text, no setting names recognized"},
+		{"each name once", "a: 1\na: 2", "settings: a"},
+		{"not too many", "a: 1\nb: 1\nc: 1\nd: 1\ne: 1\nf: 1\ng: 1\nh: 1\ni: 1\nj: 1\nk: 1", "settings: a, b, c, d, e, f, g, h, i, j, …"},
+		{"nothing after a heredoc", "$a = 1;\n$key = <<<EOT\nfake1: x\nEOT;", "settings: a"},
+		{"nothing after a yaml block", "a: 1\nvalue: |-\n  fake1: x", "settings: a"},
+		{"nothing after a folded block with a comment", "a: 1\nvalue: > # note\n  fake1: x", "settings: a"},
+		{"nothing after a toml text", "a = 1\nb = \"\"\"\nfake1 = x\"\"\"", "settings: a"},
+		{"nothing after a quote left open", "a = 1\nb = \"'\" 'x\nfake1 = x'", "settings: a"},
+		{"nothing after a continued line", "a = 1\nb = x \\\nfake1 = x", "settings: a"},
+		{"nothing after a private key", "a = 1\nb = " + pemBegin + "\nFake: x", "settings: a"},
+		{"what is not a name", "FakeFake==\nFakeFake=\nbob:fake1\nhttps://bob:fake2@example.com/?a=b\nmy fake3 = x\n" + strings.Repeat("Fake0", 6) + ": x", "text, no setting names recognized"},
+		{"binary", "b0VIM 8.0\x00\x00bob\x00fake1", "binary data"},
 	})
+}
+
+func TestBinaryPreview(t *testing.T) {
+	if got := Env([]byte("A=1\x00fake1"), 100); got != "(binary data)" {
+		t.Errorf("got %q", got)
+	}
 }
 
 func TestText(t *testing.T) {
@@ -104,7 +109,20 @@ func TestText(t *testing.T) {
 		{"url", "http://cam:fake1@cam.example.com/live?token=fake2", "http://•••@cam.example.com/live?token=•••"},
 		{"bearer", "sent Bearer ZmFrZTE= to it", "sent ••• to it"},
 		{"basic credentials", "Basic " + base64.StdEncoding.EncodeToString([]byte("bob:fake1")), "•••"},
+		{"known tokens in prose", "leaked " + fakeToken + " here", "leaked ••• here"},
+		{"private key in prose", "x " + pemBegin + "\nFake\n" + pemEnd + " y", "x ••• y"},
+		{"private key cut off", "x " + pemBegin + "\nFake\nFake", "x •••"},
 	})
+	for _, name := range []string{"token", "api_key", "apiKey", "API_KEY2", "accesskey", "X-Auth", "authToken", "sessionId", "PHPSESSID", "dbPass", "user.pwd", "client_secret", "_auth"} {
+		if got := Text("?" + name + "=fake1"); got != "?"+name+"=•••" {
+			t.Errorf("%s is the name of a secret: %q", name, got)
+		}
+	}
+	for _, name := range []string{"author", "keyword", "monkey", "compass", "tokenizer", "secretary", "AUTHOR", "KEYWORD", "page"} {
+		if got := Text("?" + name + "=shoes"); got != "?"+name+"=shoes" {
+			t.Errorf("%s is harmless: %q", name, got)
+		}
+	}
 }
 
 func TestCookie(t *testing.T) {
@@ -137,9 +155,8 @@ func TestNearby(t *testing.T) {
 // Masking comes before cutting, whatever the length.
 func TestCutsAfterMasking(t *testing.T) {
 	env := []byte("APP=x\nDB_PASSWORD=\"fake1 fake1 fake1\"\nTOKEN=fake1fake1\n")
-	wp := []byte("define('DB_PASSWORD', 'fake1 fake1 fake1');\n$x = \"fake1\";")
 	for n := range 80 {
-		for _, got := range []string{Env(env, n), Preview(wp, n), GitConfig([]byte("url = https://u:fake1@x.example.com/"), n)} {
+		for _, got := range []string{Env(env, n), GitConfig([]byte("url = https://u:fake1@x.example.com/"), n)} {
 			if strings.Contains(got, "fak") {
 				t.Fatalf("n=%d leaks: %q", n, got)
 			}

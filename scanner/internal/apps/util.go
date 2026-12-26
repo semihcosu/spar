@@ -23,34 +23,26 @@ func bodyHead(body []byte) string {
 	return string(body)
 }
 
-// probeHitsWithBodyPreview returns a PathProbe Extract that transforms the
-// raw []ProbeHit into a slice of {Path, URL, Status, BodyPreview} entries
-// and stores it under `Hits` in evidence. Most catalog templates render
-// hits with that exact shape via `{{range .Hits}}…{{end}}`, so this
-// covers the common Extract use case without each migrated check
-// re-spelling the same anonymous struct.
-func probeHitsWithBodyPreview(previewBytes int) scancore.ProbeExtractFunc {
-	return func(hits []scancore.ProbeHit, ev finding.Evidence) {
-		type rendered struct {
-			Path        string
-			URL         string
-			Status      int
-			BodyPreview string
-		}
-		out := make([]rendered, 0, len(hits))
-		for _, h := range hits {
-			out = append(out, rendered{
-				Path:        h.Path,
-				URL:         h.URL,
-				Status:      h.Status,
-				BodyPreview: previewBody(h.Body, previewBytes),
-			})
-		}
-		ev["Hits"] = out
+// configHits is the PathProbe Extract for config files. It transforms the raw
+// []ProbeHit into a slice of {Path, URL, Status, BodyPreview} entries and
+// stores it under `Hits` in evidence, for `{{range .Hits}}…{{end}}` in the
+// catalog templates. BodyPreview is the names of the settings, never a value:
+// findings are stored and shared.
+func configHits(hits []scancore.ProbeHit, ev finding.Evidence) {
+	type rendered struct {
+		Path        string
+		URL         string
+		Status      int
+		BodyPreview string
 	}
+	out := make([]rendered, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, rendered{
+			Path:        h.Path,
+			URL:         h.URL,
+			Status:      h.Status,
+			BodyPreview: mask.Settings(h.Body),
+		})
+	}
+	ev["Hits"] = out
 }
-
-// previewBody returns the first n characters of body on one line, with the
-// values in it masked: a peek at what came back, for evidence. Findings are
-// stored and shared, so nothing from a response goes into one unmasked.
-func previewBody(body []byte, n int) string { return mask.Preview(body, n) }
