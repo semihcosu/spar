@@ -229,10 +229,11 @@ function historyFindings(read: () => unknown): NormalizedFinding[] | undefined {
   } catch {
     return undefined;
   }
-  return historySchema.safeParse(report).data?.secrets.slice(0, MAX_HISTORY).map((s) => {
+  const secrets = historySchema.safeParse(report).data?.secrets.slice(0, MAX_HISTORY).map((s) => {
     const locations = s.Locations.slice(0, MAX_LOCATIONS).map((l) => ({ file: l.File, line: l.StartLine ?? null }));
-    return withIssueKey({ ...secretFinding(s, locations), tool: HISTORY_TOOL, details: { locations, history: { commit: s.Commit, date: s.Date } } });
+    return { ...secretFinding(s, locations), tool: HISTORY_TOOL, details: { locations, history: { commit: s.Commit, date: s.Date } } };
   });
+  return secrets && mergeByFingerprint(secrets).map(withIssueKey);
 }
 
 function inventoryOf(report: TrivyReport, usage?: z.infer<typeof usageSchema>): InventoryPackage[] {

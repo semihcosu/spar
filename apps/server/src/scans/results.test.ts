@@ -74,6 +74,12 @@ describe('secrets in git history', () => {
     expect(r.history![0].details.locations).toHaveLength(20);
   });
 
+  it('are one finding each, however often the report lists them', () => {
+    const r = parse({ schema: 1, secrets: [entry(1), entry(1, { Locations: [{ File: 'b.env', StartLine: 1 }] })] });
+    expect(r.history).toHaveLength(1);
+    expect(r.history![0].details.locations).toEqual([{ file: 'old.env', line: 3 }, { file: 'b.env', line: 1 }]);
+  });
+
   it('say nothing without a complete scan of the code, which tells what is only in history', () => {
     const r = parse({ schema: 1, secrets: [entry(1)] }, {}, { ...ok, gitleaks: 'failed' });
     expect(r).toMatchObject({ completed: ['trivy', 'opengrep'], failed: ['gitleaks'] });
