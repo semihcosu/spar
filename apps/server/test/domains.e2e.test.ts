@@ -192,6 +192,16 @@ describe('domains', () => {
     expect((await issues()).map((i) => i.title)).toEqual(['leak.stripe-key title']);
   });
 
+  it('takes what a check found before it was cut short, and closes nothing it could not look at', async () => {
+    const key = (fingerprint: string) => finding('leak.stripe-key', 'fail', 'high', { fingerprint });
+    scanOutputWith([key('sk_l…wxyz')], [end('leak.stripe-key', { skipped: true, skip_reason: 'no usable answer from https://shop.example.com/app.js' })]);
+    await checkNow();
+    expect((await issues()).length).toBe(2); // the known key, and the new one
+    scanOutput(key('sk_l…abcd'));
+    await checkNow();
+    expect((await issues()).length).toBe(1);
+  });
+
   it('stops checking a domain whose TXT record is gone', async () => {
     const saved = txt;
     txt = {};

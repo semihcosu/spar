@@ -67,11 +67,13 @@ func (c openAPIExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scan
 		EndpointCount    int
 	}
 	var hits []hit
+	var unanswered []string
 
 	for _, cand := range openAPICandidates {
 		url := sc.TargetURL() + cand.path
 		resp, err := sc.HTTP.Get(ctx, url)
-		if err != nil || resp == nil || resp.FetchError != nil {
+		if err != nil || !resp.Answered() {
+			unanswered = append(unanswered, cand.path)
 			continue
 		}
 		if resp.Status < 200 || resp.Status >= 300 {
@@ -115,7 +117,7 @@ func (c openAPIExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scan
 			return scancore.CheckResult{}, err
 		}
 		f.CheckID = c.ID()
-		return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+		return scancore.Conclude(f, unanswered), nil
 	}
 
 	// Decide status: bad if any spec hit contained internal-shaped paths,
@@ -148,7 +150,7 @@ func (c openAPIExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scan
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	return scancore.Conclude(f, unanswered), nil
 }
 
 // looksLikeAPIDocsUI recognizes Swagger UI / Redoc / GraphiQL via body

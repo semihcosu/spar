@@ -27,9 +27,9 @@ func (c versionDisclosure) Run(_ context.Context, sc *scancore.ScanContext) (sca
 	if sc.Recon == nil {
 		return scancore.CheckResult{Skipped: true, SkipReason: "no recon data"}, nil
 	}
-	home := pickHomeResponse(sc.Recon)
+	home := sc.Recon.HTTP.HomePage()
 	if home == nil {
-		return scancore.CheckResult{Skipped: true, SkipReason: "no home response"}, nil
+		return scancore.CheckResult{Skipped: true, SkipReason: "no usable home response"}, nil
 	}
 
 	type leak struct {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/internal/httpclient"
 	"github.com/swiftmade/spar/scanner/internal/scancore"
 )
 
@@ -53,10 +54,14 @@ func (c supabaseOpenSchema) Run(ctx context.Context, sc *scancore.ScanContext) (
 	}
 	hc := &http.Client{Timeout: 8 * time.Second}
 	var hits []hit
+	unanswered := sc.Recon.UnreadSources() // may name another project
 	for _, base := range projectURLs {
 		for _, anon := range anonKeys {
-			tables, probeURL, ok := probeSupabaseSchema(ctx, hc, base, anon)
-			if !ok {
+			tables, probeURL, answered := probeSupabaseSchema(ctx, hc, base, anon)
+			if !answered {
+				unanswered = append(unanswered, base)
+			}
+			if len(tables) == 0 {
 				continue
 			}
 			hits = append(hits, hit{ProjectURL: base, Tables: tables, ProbeURL: probeURL})
@@ -83,7 +88,7 @@ func (c supabaseOpenSchema) Run(ctx context.Context, sc *scancore.ScanContext) (
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	return scancore.Conclude(f, unanswered), nil
 }
 
 // extractSupabaseCreds walks the home HTML + asset graph for Supabase
@@ -185,8 +190,9 @@ func decodeBase64URLAny(s string) ([]byte, error) {
 // probeSupabaseSchema issues `GET <base>/rest/v1/?apikey=<anon>&Accept=*` and
 // inspects the response. PostgREST returns 200 + an OpenAPI doc when the
 // anon role has any schema-introspection grants. We parse a tiny subset of
-// the response to extract table names for evidence.
-func probeSupabaseSchema(ctx context.Context, hc *http.Client, base, anon string) ([]string, string, bool) {
+// the response to extract table names for evidence. No tables means the schema
+// is closed only if answered is true.
+func probeSupabaseSchema(ctx context.Context, hc *http.Client, base, anon string) (tables []string, probeURL string, answered bool) {
 	probe := strings.TrimSuffix(base, "/") + "/rest/v1/?apikey=" + anon
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe, nil)
 	if err != nil {
@@ -202,7 +208,7 @@ func probeSupabaseSchema(ctx context.Context, hc *http.Client, base, anon string
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if resp.StatusCode != 200 {
-		return nil, "", false
+		return nil, "", httpclient.AnsweredStatus(resp.StatusCode)
 	}
 	var doc struct {
 		Paths map[string]any `json:"paths"`
@@ -212,9 +218,9 @@ func probeSupabaseSchema(ctx context.Context, hc *http.Client, base, anon string
 	}
 	if len(doc.Paths) <= 1 {
 		// `/` alone is the schema root; we need to see at least one table.
-		return nil, "", false
+		return nil, "", true
 	}
-	tables := make([]string, 0, len(doc.Paths))
+	tables = make([]string, 0, len(doc.Paths))
 	for p := range doc.Paths {
 		t := strings.TrimPrefix(p, "/")
 		t = strings.TrimSuffix(t, "/")
@@ -222,9 +228,6 @@ func probeSupabaseSchema(ctx context.Context, hc *http.Client, base, anon string
 			continue
 		}
 		tables = append(tables, t)
-	}
-	if len(tables) == 0 {
-		return nil, "", false
 	}
 	return tables, probe, true
 }

@@ -45,11 +45,13 @@ func (c graphqlIntrospection) Run(ctx context.Context, sc *scancore.ScanContext)
 		BodyPreview  string
 	}
 	var verdicts []endpointVerdict
+	var unanswered []string
 
 	for _, path := range graphqlCandidatePaths {
 		probe := sc.TargetURL() + path + "?query=" + url.QueryEscape(graphqlIntrospectionQuery)
 		resp, err := sc.HTTP.Get(ctx, probe)
-		if err != nil || resp == nil || resp.FetchError != nil {
+		if err != nil || !resp.Answered() {
+			unanswered = append(unanswered, path)
 			continue
 		}
 		// Accept 200 + 400 — a GraphQL server that denies introspection
@@ -124,7 +126,7 @@ func (c graphqlIntrospection) Run(ctx context.Context, sc *scancore.ScanContext)
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	return scancore.Conclude(f, unanswered), nil
 }
 
 type graphqlVerdict int

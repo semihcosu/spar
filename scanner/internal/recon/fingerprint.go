@@ -35,15 +35,7 @@ type detectInput struct {
 func detectFingerprint(ctx context.Context, client *httpclient.Client, info *HTTPInfo) Fingerprint {
 	fp := Fingerprint{}
 
-	// Pick the home response we trust most: https, else http.
-	var home *ResponseInfo
-	if info.Home != nil {
-		if h := info.Home["https"]; h != nil && h.Status > 0 {
-			home = h
-		} else if h := info.Home["http"]; h != nil && h.Status > 0 {
-			home = h
-		}
-	}
+	home := info.HomePage()
 	if home == nil {
 		return fp
 	}

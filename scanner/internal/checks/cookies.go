@@ -49,6 +49,9 @@ func (c cookieSecurity) Run(_ context.Context, sc *scancore.ScanContext) (scanco
 	if httpsResp == nil || len(httpsResp.SetCookies) == 0 {
 		return scancore.CheckResult{Skipped: true, SkipReason: "no cookies set on the https home"}, nil
 	}
+	if !httpsResp.Answered() {
+		return scancore.Incomplete(nil, []string{httpsResp.URL}), nil
+	}
 
 	type cookieIssue struct {
 		Name           string

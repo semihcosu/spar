@@ -12,8 +12,7 @@ import (
 // sentrySourceMaps fires when:
 //   1. Sentry SDK is detected in the bundle (via wappalyzer fingerprint), AND
 //   2. JavaScript source maps are publicly downloadable from the site
-//      (same probe logic as the source-maps check, run against a few asset
-//      URLs).
+//      (same probe logic as the source-maps check).
 //
 // Sentry's value proposition relies on having the source maps uploaded
 // to Sentry — that's how the dashboard shows unminified stack traces.
@@ -40,18 +39,18 @@ func (c sentrySourceMaps) Run(ctx context.Context, sc *scancore.ScanContext) (sc
 		return scancore.CheckResult{Skipped: true, SkipReason: "no JS assets to probe for maps"}, nil
 	}
 
-	// Try to fetch source maps for a handful of assets. We cap the probes
-	// because the standalone source-maps check already covers exhaustive
-	// detection; here we just need one confirmed reachable map to fire.
+	// One confirmed reachable map is enough to fire, but passing means trying
+	// every asset. These are the requests the source-maps check makes too, so
+	// most come from the cache.
 	var reachableMap struct {
 		mapURL    string
 		bundleURL string
 		bytes     int
 	}
-	probed := 0
+	var unanswered []string
 	for _, asset := range sc.Recon.Assets.All {
-		if probed >= 8 {
-			break
+		if asset.Unanswered {
+			unanswered = append(unanswered, asset.URL)
 		}
 		if asset.FetchError != "" {
 			continue
@@ -62,9 +61,9 @@ func (c sentrySourceMaps) Run(ctx context.Context, sc *scancore.ScanContext) (sc
 		}
 		candidates = append(candidates, asset.URL+".map")
 		for _, cand := range candidates {
-			probed++
 			resp, err := sc.HTTP.Get(ctx, cand)
-			if err != nil || resp == nil || resp.FetchError != nil {
+			if err != nil || !resp.Answered() {
+				unanswered = append(unanswered, cand)
 				continue
 			}
 			if resp.Status < 200 || resp.Status >= 300 {
@@ -92,7 +91,7 @@ func (c sentrySourceMaps) Run(ctx context.Context, sc *scancore.ScanContext) (sc
 			return scancore.CheckResult{}, err
 		}
 		f.CheckID = c.ID()
-		return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+		return scancore.Conclude(f, unanswered), nil
 	}
 
 	ev["MapURL"] = reachableMap.mapURL

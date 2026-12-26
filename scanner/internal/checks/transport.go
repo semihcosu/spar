@@ -22,7 +22,7 @@ func (c hstsCheck) Run(_ context.Context, sc *scancore.ScanContext) (scancore.Ch
 		return scancore.CheckResult{Skipped: true, SkipReason: "no HTTPS home response"}, nil
 	}
 	home := sc.Recon.HTTP.Home["https"]
-	if home == nil || home.Status == 0 {
+	if !home.Answered() {
 		return scancore.CheckResult{Skipped: true, SkipReason: "HTTPS home not reachable"}, nil
 	}
 

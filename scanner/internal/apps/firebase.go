@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/internal/httpclient"
 	"github.com/swiftmade/spar/scanner/internal/scancore"
 )
 
@@ -46,6 +47,7 @@ func (c firebaseRealtimeOpen) Run(ctx context.Context, sc *scancore.ScanContext)
 	}
 	hc := &http.Client{Timeout: 8 * time.Second}
 	var hits []hit
+	unanswered := sc.Recon.UnreadSources() // may name another database
 	for _, u := range urls {
 		probe := strings.TrimSuffix(u, "/") + "/.json"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe, nil)
@@ -55,10 +57,15 @@ func (c firebaseRealtimeOpen) Run(ctx context.Context, sc *scancore.ScanContext)
 		req.Header.Set("User-Agent", "spar/0.1")
 		resp, err := hc.Do(req)
 		if err != nil {
+			unanswered = append(unanswered, u)
 			continue
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBodySnippet))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodySnippet))
 		resp.Body.Close()
+		if err != nil || !httpclient.AnsweredStatus(resp.StatusCode) {
+			unanswered = append(unanswered, u)
+			continue
+		}
 		if resp.StatusCode != 200 {
 			continue
 		}
@@ -88,7 +95,7 @@ func (c firebaseRealtimeOpen) Run(ctx context.Context, sc *scancore.ScanContext)
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	return scancore.Conclude(f, unanswered), nil
 }
 
 // extractFirebaseRTDBURLs walks the home HTML + asset graph bodies and

@@ -4,10 +4,12 @@
 package recon
 
 import (
+	"sort"
 	"time"
 
 	"github.com/swiftmade/spar/scanner/internal/assets"
 	"github.com/swiftmade/spar/scanner/internal/dnsx"
+	"github.com/swiftmade/spar/scanner/internal/httpclient"
 )
 
 // Result is the populated output of the recon phase. Fields are populated as
@@ -37,6 +39,26 @@ type Result struct {
 	Pages *PageCrawl
 }
 
+// UnreadSources names what the site serves to browsers but recon could not
+// read: its home page, or scripts that failed to load. A check that searches
+// this code for something can't vouch for its absence while any are listed.
+// Third-party scripts and those past the asset graph's limits are not listed.
+func (r *Result) UnreadSources() []string {
+	var out []string
+	if r.Assets != nil {
+		for u, a := range r.Assets.All {
+			if a.Unanswered {
+				out = append(out, u)
+			}
+		}
+		sort.Strings(out)
+	}
+	if r.HTTP.HomePage() == nil {
+		out = append([]string{"the home page"}, out...)
+	}
+	return out
+}
+
 // DNSInfo aggregates DNS records and DNSSEC posture for the target host.
 type DNSInfo struct {
 	A      []string
@@ -58,6 +80,7 @@ type TLSInfo struct {
 	HandshakeError     string                  // top-level reason if Reachable=false
 	SupportedVersions  []string                // "TLS 1.0" .. "TLS 1.3" that completed
 	UnreachableVersions map[string]string      // version → error
+	UntestedVersions   []string                // subset of UnreachableVersions the server did not refuse: no connection, or a timeout
 	WeakVersions       []string                // subset of SupportedVersions that we flag (1.0, 1.1)
 }
 
@@ -105,6 +128,22 @@ type HTTPInfo struct {
 	Paths map[string]*ResponseInfo
 }
 
+// HomePage returns the home page to judge the site by: https, else http. When
+// https is served but broken (a 5xx) it returns nil: whatever http shows then
+// is not what visitors of the https site get.
+func (i *HTTPInfo) HomePage() *ResponseInfo {
+	if h := i.Home["https"]; h != nil && h.Status > 0 {
+		if h.Answered() {
+			return h
+		}
+		return nil
+	}
+	if h := i.Home["http"]; h.Answered() {
+		return h
+	}
+	return nil
+}
+
 // ResponseInfo is a JSON-friendly shape of an HTTP response. The full body
 // lives in the httpclient cache; we don't duplicate it here.
 type ResponseInfo struct {
@@ -118,6 +157,11 @@ type ResponseInfo struct {
 	Error       string
 	Truncated   bool
 	ContentType string
+}
+
+// Answered is httpclient.Response.Answered for what recon recorded.
+func (r *ResponseInfo) Answered() bool {
+	return r != nil && r.Error == "" && httpclient.AnsweredStatus(r.Status)
 }
 
 // TechCategory groups detected technologies for the report's "What we

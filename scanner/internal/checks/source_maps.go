@@ -36,8 +36,12 @@ func (c sourceMapsCheck) Run(ctx context.Context, sc *scancore.ScanContext) (sca
 	var exposed []exposedMap
 	seen := map[string]bool{}
 	totalBytes := 0
+	var unanswered []string
 
 	for _, asset := range sc.Recon.Assets.All {
+		if asset.Unanswered {
+			unanswered = append(unanswered, asset.URL)
+		}
 		if asset.FetchError != "" {
 			continue
 		}
@@ -64,7 +68,8 @@ func (c sourceMapsCheck) Run(ctx context.Context, sc *scancore.ScanContext) (sca
 			seen[cand.url] = true
 
 			resp, err := sc.HTTP.Get(ctx, cand.url)
-			if err != nil || resp == nil || resp.FetchError != nil {
+			if err != nil || !resp.Answered() {
+				unanswered = append(unanswered, cand.url)
 				continue
 			}
 			if resp.Status < 200 || resp.Status >= 300 {
@@ -100,7 +105,7 @@ func (c sourceMapsCheck) Run(ctx context.Context, sc *scancore.ScanContext) (sca
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	return scancore.Conclude(f, unanswered), nil
 }
 
 // looksLikeSourceMap is a cheap content-based check. A valid source map is

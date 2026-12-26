@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/internal/httpclient"
 	"github.com/swiftmade/spar/scanner/internal/scancore"
 )
 
@@ -99,5 +100,9 @@ func (c corsMisconfig) Run(ctx context.Context, sc *scancore.ScanContext) (scanc
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	var unanswered []string
+	if !httpclient.AnsweredStatus(resp.StatusCode) {
+		unanswered = append(unanswered, httpsResp.URL)
+	}
+	return scancore.Conclude(f, unanswered), nil
 }

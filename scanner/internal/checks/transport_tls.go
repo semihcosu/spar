@@ -40,7 +40,13 @@ func (c tlsWeakVersions) Run(_ context.Context, sc *scancore.ScanContext) (scanc
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	var untested []string
+	for _, v := range sc.Recon.TLS.UntestedVersions {
+		if v == "TLS 1.0" || v == "TLS 1.1" {
+			untested = append(untested, v)
+		}
+	}
+	return scancore.Conclude(f, untested), nil
 }
 
 // httpsAvailable fires bad when the target answers on http:// but not on
@@ -72,6 +78,9 @@ func (c httpsAvailable) Run(_ context.Context, sc *scancore.ScanContext) (scanco
 	ev := finding.Evidence{"Host": sc.TargetHost}
 
 	if httpsEndedOnHTTPS {
+		if !httpsResp.Answered() {
+			return scancore.Incomplete(nil, []string{httpsResp.URL}), nil
+		}
 		ev["HTTPSStatus"] = httpsResp.Status
 		f, err := sc.Catalog.Render(c.ID(), finding.StateGood, ev)
 		if err != nil {

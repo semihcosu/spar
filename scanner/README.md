@@ -171,7 +171,9 @@ Everything outbound goes through `internal/httpclient.Client`. It has:
 - A response cache keyed by canonical URL — *two checks asking for the same
   URL pay the network cost once.*
 - A custom dialer that routes through our own DNS resolver, not the OS one.
-- No retries. A 5xx is a finding, not a flake.
+- No retries. A 5xx, a 429 or a failed request is no answer: a check that got
+  one may report what it found elsewhere, but never "all good"
+  (`scancore.Conclude`).
 
 If you're tempted to bypass the shared client, you're probably about to
 break the polite contract or duplicate a fetch. Don't.

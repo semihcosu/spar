@@ -42,6 +42,18 @@ type Response struct {
 	Final      *url.URL      // final URL after redirects
 }
 
+// Answered reports whether the server really answered the request. Only then
+// does "nothing found here" mean anything.
+func (r *Response) Answered() bool {
+	return r != nil && r.FetchError == nil && AnsweredStatus(r.Status)
+}
+
+// AnsweredStatus is Answered for callers that only have a status code. A 404,
+// 403 or redirect says the file is not public; a 429 or 5xx says nothing.
+func AnsweredStatus(status int) bool {
+	return status > 0 && status < 500 && status != http.StatusTooManyRequests
+}
+
 // Config tunes the client. Zero values mean "use defaults".
 type Config struct {
 	UserAgent       string

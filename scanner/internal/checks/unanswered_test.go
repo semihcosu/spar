@@ -1,0 +1,299 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/swiftmade/spar/scanner/finding"
+	"github.com/swiftmade/spar/scanner/finding/catalog"
+	"github.com/swiftmade/spar/scanner/internal/assets"
+	"github.com/swiftmade/spar/scanner/internal/dnsx"
+	"github.com/swiftmade/spar/scanner/internal/httpclient"
+	"github.com/swiftmade/spar/scanner/internal/recon"
+	"github.com/swiftmade/spar/scanner/internal/scancore"
+)
+
+const (
+	passes       = "passes"
+	fails        = "fails"
+	inconclusive = "inconclusive"
+)
+
+// run runs one check against what recon would have gathered, and says how it ended.
+func run(t *testing.T, chk scancore.Check, r *recon.Result, client *http.Client, dns dnsx.Resolver) string {
+	t.Helper()
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := httpclient.Config{PerHostRPS: 200}
+	if client != nil {
+		cfg.TLSClientConfig = client.Transport.(*http.Transport).TLSClientConfig
+	}
+	res, err := chk.Run(context.Background(), &scancore.ScanContext{
+		TargetHost: "example.com", TargetScheme: "https", HTTP: httpclient.New(cfg), DNS: dns, Recon: r, Catalog: cat,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case res.Skipped && len(res.Findings) == 0:
+		return inconclusive
+	case res.Skipped:
+		return "partly " + string(res.Findings[0].Outcome)
+	case len(res.Findings) > 0 && res.Findings[0].Outcome == finding.OutcomeFail:
+		return fails
+	}
+	return passes
+}
+
+func home(https, http *recon.ResponseInfo) *recon.Result {
+	return &recon.Result{HTTP: recon.HTTPInfo{Home: map[string]*recon.ResponseInfo{"https": https, "http": http}}}
+}
+
+// An error page's headers and cookies are not the site's.
+func TestHomePageChecksIgnoreErrorPages(t *testing.T) {
+	headers := map[string]string{"Content-Security-Policy": "default-src 'self'", "Strict-Transport-Security": "max-age=31536000"}
+	cookies := []string{"theme=dark; Secure"}
+	ok := &recon.ResponseInfo{URL: "https://example.com/", Status: 200, Headers: headers, SetCookies: cookies}
+	broken := &recon.ResponseInfo{URL: "https://example.com/", Status: 503, Headers: headers, SetCookies: cookies}
+	plain := &recon.ResponseInfo{URL: "http://example.com/", Status: 200, Headers: headers}
+	refused := &recon.ResponseInfo{Error: "connection refused"}
+
+	for _, chk := range []scancore.Check{checkCSP, &versionDisclosure{}, &hstsCheck{}, &cookieSecurity{}, &httpsAvailable{}} {
+		if got := run(t, chk, home(ok, ok), nil, nil); got != passes {
+			t.Errorf("%s on a working site: %s", chk.ID(), got)
+		}
+		if got := run(t, chk, home(broken, plain), nil, nil); got != inconclusive {
+			t.Errorf("%s with https answering 503: %s", chk.ID(), got)
+		}
+	}
+	if got := run(t, checkCSP, home(refused, plain), nil, nil); got != passes {
+		t.Errorf("%s on a site without https: %s", checkCSP.ID(), got)
+	}
+}
+
+func TestMixedContentNeedsEveryPage(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/broken":
+			w.WriteHeader(503)
+		case "/mixed":
+			_, _ = w.Write([]byte(`<img src="http://img.example.com/a.png">`))
+		}
+	}))
+	defer srv.Close()
+	for name, tc := range map[string]struct {
+		pages     []string
+		unreached []string
+		want      string
+	}{
+		"all pages load":            {[]string{"/about"}, nil, passes},
+		"one page answers 503":      {[]string{"/about", "/broken"}, nil, inconclusive},
+		"one page never loaded":     {[]string{"/about"}, []string{srv.URL + "/gone"}, inconclusive},
+		"found despite a 503":       {[]string{"/broken", "/mixed"}, nil, fails},
+		"an http page that is down": {[]string{"/about"}, []string{"http://example.com/gone"}, passes},
+	} {
+		r := home(&recon.ResponseInfo{URL: srv.URL + "/", Status: 200}, nil)
+		r.Pages = &recon.PageCrawl{Unreached: tc.unreached}
+		for _, p := range tc.pages {
+			r.Pages.Pages = append(r.Pages.Pages, recon.CrawledPage{URL: srv.URL + p})
+		}
+		if got := run(t, &mixedContent{}, r, srv.Client(), nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestCORSNeedsAnAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		allow  bool
+		want   string
+	}{
+		"no CORS headers":       {200, false, passes},
+		"probe answered 429":    {429, false, inconclusive},
+		"probe answered 503":    {503, false, inconclusive},
+		"reflected origin":      {200, true, fails},
+		"reflected, even so":    {503, true, fails},
+		"a 404 is still a look": {404, false, passes},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.allow {
+				w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			}
+			w.WriteHeader(tc.status)
+		}))
+		if got := run(t, &corsMisconfig{}, home(&recon.ResponseInfo{URL: srv.URL, Status: 200}, nil), nil, nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+		srv.Close()
+	}
+}
+
+func TestSubdomainTakeoverNeedsAnAnswer(t *testing.T) {
+	const closed = "http://127.0.0.1:1/"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dangling":
+			http.Error(w, "No such app", 404)
+		case "/broken":
+			w.WriteHeader(503)
+		}
+	}))
+	defer srv.Close()
+	for name, tc := range map[string]struct{ https, http, want string }{
+		"live app":                      {srv.URL + "/", srv.URL + "/", passes},
+		"live app, http closed":         {srv.URL + "/", closed, passes},
+		"app answers 503":               {srv.URL + "/broken", closed, inconclusive},
+		"nothing answers":               {closed, closed, inconclusive},
+		"dangling, seen only over http": {closed, srv.URL + "/dangling", fails},
+	} {
+		r := home(&recon.ResponseInfo{URL: tc.https}, &recon.ResponseInfo{URL: tc.http})
+		r.DNS.CNAME = "acme.herokuapp.com"
+		if got := run(t, &subdomainTakeover{}, r, nil, nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestWeakTLSNeedsEveryOldVersionTried(t *testing.T) {
+	tls := func(weak, untested []string) *recon.Result {
+		return &recon.Result{TLS: recon.TLSInfo{Attempted: true, Reachable: true, WeakVersions: weak, UntestedVersions: untested}}
+	}
+	for name, tc := range map[string]struct {
+		r    *recon.Result
+		want string
+	}{
+		"both refused":                {tls(nil, nil), passes},
+		"TLS 1.0 timed out":           {tls(nil, []string{"TLS 1.0"}), inconclusive},
+		"only TLS 1.3 timed out":      {tls(nil, []string{"TLS 1.3"}), passes},
+		"1.1 accepted, 1.0 timed out": {tls([]string{"TLS 1.1"}, []string{"TLS 1.0"}), fails},
+	} {
+		if got := run(t, &tlsWeakVersions{}, tc.r, nil, nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+type txtResolver struct {
+	dnsx.Resolver
+	txt []string
+}
+
+func (r txtResolver) TXT(context.Context, string) ([]string, error) { return r.txt, nil }
+
+func TestEmailPolicyNeedsDNSAnswers(t *testing.T) {
+	failed := func(record string) *recon.Result {
+		return &recon.Result{DNS: recon.DNSInfo{Errors: map[string]string{record: "SERVFAIL"}}}
+	}
+	noDMARC := txtResolver{}
+	for name, tc := range map[string]struct {
+		chk  scancore.Check
+		r    *recon.Result
+		want string
+	}{
+		// Without mail a missing policy is no problem, so a failed MX lookup must not read as "no mail".
+		"SPF: no records":         {&spfCheck{}, &recon.Result{}, passes},
+		"SPF: MX lookup failed":   {&spfCheck{}, failed("MX"), inconclusive},
+		"SPF: TXT lookup failed":  {&spfCheck{}, failed("TXT"), inconclusive},
+		"DMARC: no records":       {&dmarcCheck{}, &recon.Result{}, passes},
+		"DMARC: MX lookup failed": {&dmarcCheck{}, failed("MX"), inconclusive},
+	} {
+		if got := run(t, tc.chk, tc.r, nil, noDMARC); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestSentrySourceMapsNeedsEveryScript(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken.js.map" {
+			w.WriteHeader(503)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	for name, tc := range map[string]struct {
+		asset assets.Asset
+		want  string
+	}{
+		"no map":        {assets.Asset{URL: srv.URL + "/a.js"}, passes},
+		"map fails":     {assets.Asset{URL: srv.URL + "/broken.js"}, inconclusive},
+		"script failed": {assets.Asset{URL: srv.URL + "/a.js", FetchError: "timeout", Unanswered: true}, inconclusive},
+		"script gone":   {assets.Asset{URL: srv.URL + "/a.js", FetchError: "http 404"}, passes},
+	} {
+		r := &recon.Result{
+			Fingerprint: recon.Fingerprint{Technologies: []recon.Technology{{Name: "sentry"}}},
+			Assets:      &assets.Graph{All: map[string]*assets.Asset{tc.asset.URL: &tc.asset}},
+		}
+		if got := run(t, &sentrySourceMaps{}, r, nil, nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestSentrySourceMapsLooksAtEveryScript(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/39.js.map" {
+			_, _ = w.Write([]byte(`{"version":3}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	g := &assets.Graph{All: map[string]*assets.Asset{}}
+	for i := range 40 {
+		u := fmt.Sprintf("%s/%d.js", srv.URL, i)
+		g.All[u] = &assets.Asset{URL: u}
+	}
+	r := &recon.Result{Fingerprint: recon.Fingerprint{Technologies: []recon.Technology{{Name: "sentry"}}}, Assets: g}
+	if got := run(t, &sentrySourceMaps{}, r, nil, nil); got != fails {
+		t.Errorf("one public map among 40 scripts: %s", got)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGoogleKeyThatCouldNotBeVerified(t *testing.T) {
+	const key = "AIzaEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<script>k="` + key + `"</script>`))
+	}))
+	defer srv.Close()
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+
+	for name, tc := range map[string]struct {
+		body string
+		err  error
+		want string
+	}{
+		"unrestricted":         {`{"status":"OK"}`, nil, fails},
+		"restricted":           {`{"status":"REQUEST_DENIED","error_message":"API keys with referer restrictions cannot be used with this API."}`, nil, passes},
+		"over its quota":       {`{"status":"OVER_QUERY_LIMIT"}`, nil, inconclusive},
+		"Google has a problem": {`{"status":"UNKNOWN_ERROR"}`, nil, inconclusive},
+		"not Google's API":     {`<h1>Proxy error</h1>`, nil, inconclusive},
+		"no connection":        {"", errors.New("connection reset"), inconclusive},
+	} {
+		http.DefaultTransport = roundTripper(func(*http.Request) (*http.Response, error) {
+			if tc.err != nil {
+				return nil, tc.err
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		if got := run(t, &leakedKeys{}, home(&recon.ResponseInfo{URL: srv.URL, Status: 200}, nil), nil, nil); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}

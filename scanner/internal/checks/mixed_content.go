@@ -62,7 +62,13 @@ func (c mixedContent) Run(ctx context.Context, sc *scancore.ScanContext) (scanco
 	// crawler enforces that — so we don't accidentally report mixed
 	// content on a third-party page we happened to land on.
 	scanURLs := []string{httpsResp.URL}
+	var unanswered []string
 	if sc.Recon.Pages != nil {
+		for _, u := range sc.Recon.Pages.Unreached {
+			if strings.HasPrefix(u, "https://") {
+				unanswered = append(unanswered, u)
+			}
+		}
 		for _, p := range sc.Recon.Pages.Pages {
 			if !strings.HasPrefix(p.URL, "https://") {
 				continue
@@ -104,7 +110,8 @@ func (c mixedContent) Run(ctx context.Context, sc *scancore.ScanContext) (scanco
 
 	for _, pageURL := range scanURLs {
 		resp, err := sc.HTTP.Get(ctx, pageURL)
-		if err != nil || resp == nil || resp.FetchError != nil {
+		if err != nil || !resp.Answered() {
+			unanswered = append(unanswered, pageURL)
 			continue
 		}
 		pagesScanned++
@@ -126,7 +133,7 @@ func (c mixedContent) Run(ctx context.Context, sc *scancore.ScanContext) (scanco
 			return scancore.CheckResult{}, err
 		}
 		f.CheckID = c.ID()
-		return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+		return scancore.Conclude(f, unanswered), nil
 	}
 
 	ev["ActiveCount"] = len(active)

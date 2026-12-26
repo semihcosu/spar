@@ -44,11 +44,13 @@ func (c vcsExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scancore
 		Kind   string
 	}
 	var hits []hit
+	var unanswered []string
 
 	for _, cand := range vcsCandidates {
 		url := sc.TargetURL() + cand.path
 		resp, err := sc.HTTP.Get(ctx, url)
-		if err != nil || resp == nil || resp.FetchError != nil {
+		if err != nil || !resp.Answered() {
+			unanswered = append(unanswered, cand.path)
 			continue
 		}
 		if resp.Status < 200 || resp.Status >= 300 {
@@ -93,7 +95,7 @@ func (c vcsExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scancore
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	return scancore.Conclude(f, unanswered), nil
 }
 
 func vcsKindOf(p string) string {

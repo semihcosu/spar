@@ -40,6 +40,11 @@ func (c spfCheck) Run(ctx context.Context, sc *scancore.ScanContext) (scancore.C
 	if sc.Recon == nil {
 		return scancore.CheckResult{Skipped: true, SkipReason: "no recon data"}, nil
 	}
+	for _, record := range []string{"TXT", "MX"} {
+		if msg := sc.Recon.DNS.Errors[record]; msg != "" {
+			return scancore.CheckResult{Skipped: true, SkipReason: "spf lookup: " + msg}, nil
+		}
+	}
 
 	var spf string
 	for _, txt := range sc.Recon.DNS.TXT {
@@ -112,6 +117,10 @@ func (c dmarcCheck) Run(ctx context.Context, sc *scancore.ScanContext) (scancore
 	if err != nil {
 		// Treat resolver error as a skip — we don't know if DMARC exists.
 		return scancore.CheckResult{Skipped: true, SkipReason: "dmarc lookup: " + err.Error()}, nil
+	}
+	// Nor whether the domain does mail, which decides if a missing policy is a problem.
+	if msg := sc.Recon.DNS.Errors["MX"]; msg != "" {
+		return scancore.CheckResult{Skipped: true, SkipReason: "mx lookup: " + msg}, nil
 	}
 
 	var record string

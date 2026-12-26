@@ -33,10 +33,12 @@ func (c jenkinsExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scan
 	var hitPath, hitURL string
 	var hitStatus int
 	anonReadable := false
+	var unanswered []string
 	for _, p := range paths {
 		url := sc.TargetURL() + p
 		resp, err := sc.HTTP.Get(ctx, url)
-		if err != nil || resp == nil || resp.FetchError != nil {
+		if err != nil || !resp.Answered() {
+			unanswered = append(unanswered, p)
 			continue
 		}
 		if !looksLikeJenkins(resp.Body, resp.Header) {
@@ -71,7 +73,7 @@ func (c jenkinsExposed) Run(ctx context.Context, sc *scancore.ScanContext) (scan
 		return scancore.CheckResult{}, err
 	}
 	f.CheckID = c.ID()
-	return scancore.CheckResult{Findings: []finding.Finding{f}}, nil
+	return scancore.Conclude(f, unanswered), nil
 }
 
 // looksLikeJenkins matches the canonical signals Jenkins emits: the
