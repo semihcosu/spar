@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { eq, inArray } from 'drizzle-orm';
 import { DB, type Db } from '../db/db.module.js';
 import { assetSources, findings, packages } from '../db/schema.js';
+import { seenOutsideTests } from './auto-ignore.js';
 import { ignoredBy, ruleFinder } from './ignore-rules.js';
 import { HISTORY_TOOL, type NormalizedFinding, type ScanResults } from './results.js';
 
@@ -53,6 +54,7 @@ export class FindingsStore {
             line: findings.line,
             details: findings.details,
             goneAt: findings.goneAt,
+            seenOutsideTests: findings.seenOutsideTests,
           })
           .from(findings)
           .where(eq(findings.assetId, assetId))
@@ -62,10 +64,11 @@ export class FindingsStore {
       const canSettle = (f: { markedFixedAt: Date | null }) => !f.markedFixedAt || (!rematch && at > f.markedFixedAt);
       const ruleFor = ruleFinder(tx, assetId);
       const newCves = new Set<string>();
+      const outside = new Set([...existing.values(), ...results.findings, ...(results.history ?? [])].filter(seenOutsideTests).map((f) => f.fingerprint));
       const add = (f: NormalizedFinding, goneAt: Date | null = null) => {
         const rule = ruleFor(f);
         tx.insert(findings)
-          .values({ ...f, assetId, goneAt, status: 'open', firstSeenRunId: runId, firstSeenAt: at, lastSeenRunId: runId, lastSeenAt: at, ...(rule && ignoredBy(rule)) })
+          .values({ ...f, assetId, goneAt, seenOutsideTests: outside.has(f.fingerprint) || null, status: 'open', firstSeenRunId: runId, firstSeenAt: at, lastSeenRunId: runId, lastSeenAt: at, ...(rule && ignoredBy(rule)) })
           .run();
         if (!completedBefore.has(f.tool)) baseline.push(f.fingerprint);
       };
@@ -84,6 +87,7 @@ export class FindingsStore {
           details: f.details,
           vulnerabilityId: f.vulnerabilityId,
           goneAt: null,
+          seenOutsideTests: outside.has(f.fingerprint) || null,
         };
         if (!known) {
           add(f);
@@ -99,6 +103,7 @@ export class FindingsStore {
           known.file === content.file &&
           known.line === content.line &&
           !known.goneAt &&
+          known.seenOutsideTests === content.seenOutsideTests &&
           JSON.stringify(known.details) === JSON.stringify(content.details);
         if (same) {
           unchanged.push(known.id); // only "last seen" moves: batched below
@@ -140,7 +145,7 @@ export class FindingsStore {
         if (seen.has(f.fingerprint)) continue;
         const known = existing.get(f.fingerprint);
         if (!known) add(f, at);
-        else if (known.status !== 'fixed') tx.update(findings).set({ details: f.details }).where(eq(findings.id, known.id)).run();
+        else if (known.status !== 'fixed') tx.update(findings).set({ file: f.file, line: f.line, details: f.details, seenOutsideTests: outside.has(f.fingerprint) || null }).where(eq(findings.id, known.id)).run();
       }
       const firstRuns = results.completed.filter((s) => !completedBefore.has(s));
       if (firstRuns.length) tx.insert(assetSources).values(firstRuns.map((source) => ({ assetId, source, firstCompletedAt: at }))).run();

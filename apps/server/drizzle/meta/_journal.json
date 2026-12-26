@@ -15,6 +15,13 @@
       "when": 1798269956073,
       "tag": "0001_secret_gone",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798272034621,
+      "tag": "0002_secret_outside_tests",
+      "breakpoints": true
     }
   ]
 }

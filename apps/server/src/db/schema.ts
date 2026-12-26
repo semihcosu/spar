@@ -345,6 +345,8 @@ export const findings = sqliteTable(
      * rotated, so that does not fix it.
      */
     goneAt: integer('gone_at', { mode: 'timestamp' }),
+    /** Secrets: a scan once found it outside tests and examples. So it was real, and is never put aside again. */
+    seenOutsideTests: integer('seen_outside_tests', { mode: 'boolean' }),
   },
   (t) => [
     uniqueIndex('findings_asset_fingerprint').on(t.assetId, t.fingerprint),

@@ -36,7 +36,7 @@ export interface ScanResults {
   completed: string[];
   failed: string[];
   findings: NormalizedFinding[];
-  /** Secrets that are in git history but not in the code. Missing when nobody looked: on pushes and pull requests, and from older actions. */
+  /** Secrets in git history, those still in the code included. Missing when nobody looked: only weekly scans do. */
   history?: NormalizedFinding[];
   /** Every package trivy found (spar-action ≥ 1.2 sends them), for matching against new advisories later. */
   inventory?: InventoryPackage[];
@@ -143,7 +143,7 @@ const gitleaksSchema = z.array(
   }),
 );
 
-/** Secrets that are only in git history, each once: spar-action's history.py. */
+/** Secrets in git history, each once: spar-action's history.py. */
 const historySchema = z.object({
   secrets: z.array(
     z.object({

@@ -194,4 +194,52 @@ describe('leaked secrets', () => {
       expect(await titles('open')).toEqual(['d']);
     });
   });
+
+  describe('only in tests now', () => {
+    const inTests = secret('a', 'tests/keys.env');
+    const inBoth: NormalizedFinding = { ...inTests, details: { locations: [{ file: 'src/pay.ts', line: 1 }, { file: 'tests/keys.env', line: 1 }] } };
+    const total = async () => (await agent.get('/api/overview').expect(200)).body.open;
+
+    it('are put aside when they were never anywhere else', async () => {
+      fullScan([inTests], [old('a', 'tests/keys.env', 'tests/more.env')]);
+      scan([inTests]);
+      expect(await titles('auto')).toEqual(['a']);
+      expect(await total()).toBe(0);
+    });
+
+    it('stay open when the copy in the app was deleted', async () => {
+      scan([inBoth]);
+      scan([inTests]);
+      scan([inTests]);
+      expect(await titles('open')).toEqual(['a']);
+      expect(await total()).toBe(1);
+      scan([]);
+      expect(await titles('open')).toEqual(['a']);
+    });
+
+    it('stay open when that copy was found before spar kept track of it', async () => {
+      scan([inBoth]);
+      db.prepare('update findings set seen_outside_tests = null').run();
+      scan([inTests]);
+      expect(await titles('open')).toEqual(['a']);
+    });
+
+    it('are open once git history shows a copy in the app, new or known', async () => {
+      const history = [old('a', 'src/pay.ts', 'tests/keys.env'), old('b', 'src/pay.ts', 'tests/keys.env')];
+      scan([inTests]);
+      expect(await titles('auto')).toEqual(['a']);
+      fullScan([inTests, secret('b', 'tests/keys.env')], history);
+      scan([inTests, secret('b', 'tests/keys.env')]);
+      expect(await list('open')).toMatchObject([{ title: 'a', goneAt: null, details: inTests.details }, { title: 'b', goneAt: null }]);
+    });
+
+    it('stay ignored or open when a person said so', async () => {
+      scan([inBoth, secret('b', 'tests/keys.env')]);
+      await decide('ignore', 'a', { reason: 'A test account' });
+      await decide('keep', 'b', { keep: true });
+      scan([inTests, secret('b', 'tests/keys.env')]);
+      expect(await titles('ignored')).toEqual(['a']);
+      expect(await titles('open')).toEqual(['b']);
+    });
+  });
 });
