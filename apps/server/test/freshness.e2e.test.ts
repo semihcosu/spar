@@ -316,7 +316,7 @@ describe('advisories and alerts', () => {
     ])('closes nothing when %s', async (_, error, breakOsv) => {
       breakOsv();
       const resolved = await osv.resolve(pagedScan());
-      expect(resolved).toEqual(pagedScan()); // as trivy made them
+      expect(resolved).toEqual({ ...pagedScan(), failed: ['osv'] }); // the rest as trivy made it
       expect(osv.lastError).toMatch(error);
       store.apply(paged, resolved, new Date(), null);
       expect(await openIds()).toEqual([...LEFT, ...RIGHT]);

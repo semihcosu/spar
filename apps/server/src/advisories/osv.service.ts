@@ -67,8 +67,8 @@ export class OsvService {
 
   /**
    * Replaces trivy's dependency findings with OSV's for every package OSV covers, when the results carry an
-   * inventory. If OSV cannot be reached, the results stay as trivy made them: nothing is lost, and the next
-   * daily match catches up.
+   * inventory. If OSV cannot be reached, or its answer is incomplete or makes no sense, the results stay as trivy
+   * made them and name OSV as failed: nothing is lost, and the next daily match catches up.
    */
   async resolve(results: ScanResults): Promise<ScanResults> {
     if (!this.enabled || !results.inventory) return results;
@@ -77,7 +77,7 @@ export class OsvService {
       matched = await this.findingsFor(results.inventory);
     } catch (e) {
       this.fail(e);
-      return results;
+      return { ...results, failed: [...results.failed, OSV_TOOL] };
     }
     const covered = (f: NormalizedFinding) => f.kind === 'dependency' && f.tool === 'trivy' && osvEcosystem(f.details.ecosystem as string | null) !== null;
     return { ...results, findings: [...results.findings.filter((f) => !covered(f)), ...matched], completed: [...results.completed, OSV_TOOL] };
