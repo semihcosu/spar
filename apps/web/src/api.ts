@@ -126,6 +126,8 @@ export interface Finding {
   fixedNote: string | null;
   /** Open again after having been fixed, or marked so. */
   reopenedAt: string | null;
+  /** Secrets: when a scan first saw it gone from the code. It still works until someone rotates it. */
+  goneAt: string | null;
   knownExploited: boolean;
   epss: number | null;
 }

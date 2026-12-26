@@ -21,6 +21,9 @@ export class FindingsStore {
    * ignore rule covers is ignored from the start. A package inventory, if the results carry one,
    * replaces the asset's.
    *
+   * A leaked secret that is gone from the code still works until someone rotates it, which no scan can see. So it
+   * stays open, with `goneAt`, until a person marks it fixed.
+   *
    * "Marked fixed" is a claim this look settles: gone confirms it, still there reopens the finding. Only a look
    * from after the claim can: not an older scan arriving late, nor `rematch`, the same packages held against newer advisories.
    *
@@ -36,6 +39,7 @@ export class FindingsStore {
           .select({
             id: findings.id,
             fingerprint: findings.fingerprint,
+            kind: findings.kind,
             status: findings.status,
             justification: findings.justification,
             markedFixedAt: findings.markedFixedAt,
@@ -46,6 +50,7 @@ export class FindingsStore {
             file: findings.file,
             line: findings.line,
             details: findings.details,
+            goneAt: findings.goneAt,
           })
           .from(findings)
           .where(eq(findings.assetId, assetId))
@@ -69,6 +74,7 @@ export class FindingsStore {
           line: f.line,
           details: f.details,
           vulnerabilityId: f.vulnerabilityId,
+          goneAt: null,
         };
         if (!known) {
           const rule = ruleFor(f);
@@ -87,6 +93,7 @@ export class FindingsStore {
           known.severity === content.severity &&
           known.file === content.file &&
           known.line === content.line &&
+          !known.goneAt &&
           JSON.stringify(known.details) === JSON.stringify(content.details);
         if (same) {
           unchanged.push(known.id); // only "last seen" moves: batched below
@@ -114,10 +121,13 @@ export class FindingsStore {
       const seen = new Set(results.findings.map((f) => f.fingerprint));
       const completed = new Set<string>(results.completed);
       for (const f of existing.values()) {
-        if (f.status === 'open' && completed.has(f.tool) && !seen.has(f.fingerprint)) {
+        if (!completed.has(f.tool) || seen.has(f.fingerprint)) continue;
+        if (f.kind === 'secret') {
+          if (!f.goneAt && (f.status !== 'fixed' || f.markedFixedAt)) tx.update(findings).set({ goneAt: at }).where(eq(findings.id, f.id)).run();
+        } else if (f.status === 'open') {
           tx.update(findings).set({ status: 'fixed', fixedAt: at, markedFixedAt: null, fixedNote: null, reopenedAt: null }).where(eq(findings.id, f.id)).run();
         }
-        if (f.status === 'fixed' && f.markedFixedAt && canSettle(f) && completed.has(f.tool) && !seen.has(f.fingerprint)) {
+        if (f.status === 'fixed' && f.markedFixedAt && canSettle(f)) {
           tx.update(findings).set({ markedFixedAt: null }).where(eq(findings.id, f.id)).run();
         }
       }

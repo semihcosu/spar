@@ -10,6 +10,7 @@ export function MarkFixedDialog({ issues, onClose, onDone }: { issues: Issue[]; 
   const [error, setError] = useState('');
   const { decide } = useDecisions();
   const many = issues.length > 1;
+  const secrets = issues.filter((i) => i.kind === 'secret').length;
   // The daily scan does not look for what a pentest found.
   const next = issues.every((i) => i.findings.every((f) => f.tool === 'nuclei')) ? 'pentest' : 'scan';
   const submit = async (e: FormEvent) => {
@@ -49,6 +50,7 @@ export function MarkFixedDialog({ issues, onClose, onDone }: { issues: Issue[]; 
           />
         </label>
         <p className="hint">The next {next} checks {many ? 'them. Whatever is still there opens again' : 'it. If the problem is still there, it opens again'}, with your note.</p>
+        {secrets > 0 && <p className="hint">A scan only sees whether a secret is in the code. Mark {secrets > 1 ? 'secrets' : many ? 'the secret' : 'it'} fixed once {secrets > 1 ? 'they were' : 'it was'} replaced and revoked.</p>}
         {error && <p className="notice bad">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="ghost" onClick={onClose}>

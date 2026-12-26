@@ -456,6 +456,7 @@ function IssueRow({ issue, showAsset }: { issue: Issue; showAsset: boolean }) {
             <span>{KIND[issue.kind]}</span>
             {issue.autoReason && <span className="tag">{AUTO_LABEL[issue.autoReason]}</span>}
             {first.status === 'open' && issue.findings.some((f) => f.reopenedAt) && <span className="warn-text">came back</span>}
+            {first.status === 'open' && first.goneAt && <span>no longer in the code</span>}
             {isMarkedFixed(issue) && <span>marked fixed, waiting for a scan</span>}
             {issue.file && (
               <code>
@@ -532,6 +533,7 @@ function IssueDetail({ issue }: { issue: Issue }) {
           )}
         </p>
       )}
+      {first.status === 'open' && first.goneAt && <p className="hint warn-text">No longer in the code since a scan {ago(first.goneAt)}, but it works until it is replaced and revoked. Was that done? Then mark it fixed.</p>}
       {expired && (
         <p className="hint warn-text">
           Ignored until {date(expired.ignoredUntil!)}, which has passed. The reason was: <em>{expired.ignoredReason}</em>
@@ -619,7 +621,7 @@ function FindingDetail({ finding: f }: { finding: Finding }) {
       )}
       {(d.snippet || d.locations) && (
         <section>
-          <h3>Where it is</h3>
+          <h3>{f.goneAt ? 'Where it was' : 'Where it is'}</h3>
           {d.snippet && (
             <>
               <p className="mono hint">

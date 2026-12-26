@@ -337,6 +337,8 @@ export const findings = sqliteTable(
     fixedNote: text('fixed_note'),
     /** Open again after having been fixed, or marked so (then markedFixedAt says when). */
     reopenedAt: integer('reopened_at', { mode: 'timestamp' }),
+    /** Secrets: when a scan first saw it gone from the code. It works until it is rotated, so that does not fix it. */
+    goneAt: integer('gone_at', { mode: 'timestamp' }),
   },
   (t) => [
     uniqueIndex('findings_asset_fingerprint').on(t.assetId, t.fingerprint),

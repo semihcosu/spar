@@ -57,8 +57,8 @@ const opengrep = (results: Array<[rule: string, path: string, line: number, code
   errors: [],
 });
 const SECRET_HASH = 'a'.repeat(64);
-const gitleaks = (files: string[]) =>
-  files.map((File, i) => ({ RuleID: 'generic-api-key', Description: 'Generic API key', File, StartLine: i + 1, SecretSha256: SECRET_HASH }));
+const gitleaks = (files: string[], SecretSha256 = SECRET_HASH) =>
+  files.map((File, i) => ({ RuleID: 'generic-api-key', Description: 'Generic API key', File, StartLine: i + 1, SecretSha256 }));
 
 function artifact(reports: { trivy?: unknown; opengrep?: unknown; gitleaks?: unknown }, failed: string[] = []) {
   const files: Record<string, Uint8Array> = {};
@@ -301,7 +301,10 @@ describe('M2: scans in CI, collected by spar', () => {
       });
       await scans.collect(201);
       const open = (await findingsOf(201)).findings;
-      expect(open.map((f: { ruleId: string }) => f.ruleId).sort()).toEqual(['CVE-2020-8203', 'spar.js.eval-with-expression']);
+      // The secret is gone from the code, which does not make it safe: only a person closes it.
+      expect(open.map((f: { ruleId: string }) => f.ruleId).sort()).toEqual(['CVE-2020-8203', 'generic-api-key', 'spar.js.eval-with-expression']);
+      const { issueKey } = open.find((f: { kind: string }) => f.kind === 'secret');
+      await agent.post('/api/issues').send({ action: 'fixed', issues: [{ assetId: assetOf(201), key: issueKey }] }).expect(200, { changed: 1 });
       // Same code on another line is the same finding, now pointing at the new line.
       expect(open.find((f: { ruleId: string }) => f.ruleId === 'spar.js.eval-with-expression').line).toBe(9);
     });
@@ -569,9 +572,29 @@ describe('M2: scans in CI, collected by spar', () => {
       expect(commentOn(7)[0].body).toContain('fixes **1** existing issue');
     });
 
+    it('does not credit a PR for removing a secret, but reports one that puts it back', async () => {
+      const hash = 'b'.repeat(64);
+      const leak = { ...empty, gitleaks: gitleaks(['config/b.env'], hash) };
+      addRun('api', { artifact: artifact(leak) });
+      await scans.collect(201);
+      prRun(12, { ...leak, opengrep: opengrep([['spar.js.eval-with-expression', 'src/new.js', 4, 'eval(x)']]) });
+      await scans.collect(201);
+      expect(commentOn(12)[0].body).toContain('adds **1 new issue**'); // the secret is on the default branch already
+      prRun(12, empty); // removes the secret
+      await scans.collect(201);
+      expect(commentOn(12)[0].body).not.toContain('fixes');
+
+      addRun('api', { artifact: artifact(empty) }); // gone from the default branch, still open
+      await scans.collect(201);
+      prRun(13, leak);
+      await scans.collect(201);
+      expect(commentOn(13)[0].body).toContain('**Secret:** Generic API key');
+      await agent.post('/api/issues').send({ action: 'fixed', issues: [{ assetId: assetOf(201), key: `single:secret:generic-api-key:${hash}` }] }).expect(200, { changed: 1 });
+    });
+
     it('lists reviewed pull requests on the repository page', async () => {
       const { pullRequests } = await findingsOf(201);
-      expect(pullRequests.map((p: { number: number }) => p.number).sort((a: number, b: number) => a - b)).toEqual([7, 9, 10, 11]);
+      expect(pullRequests.map((p: { number: number }) => p.number).sort((a: number, b: number) => a - b)).toEqual([7, 9, 10, 11, 12, 13]);
       expect(pullRequests.find((p: { number: number }) => p.number === 7)).toMatchObject({ newCount: 0, fixedCount: 1 });
     });
   });
