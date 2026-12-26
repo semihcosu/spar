@@ -109,7 +109,12 @@ func Scan(ctx context.Context, target Target, opts ScanOptions, r report.Reporte
 	//
 	// In both cases we emit a single high-severity finding and skip the
 	// rest of the check pipeline. The grade computation downstream sees
-	// siteAssessed=false and returns "—". ---
+	// siteAssessed=false and returns "—".
+	//
+	// One exception: a server error can itself be the mark of a domain anyone
+	// can claim (see checks.OnServerError). That finding then replaces
+	// scan.unreachable: it says why the site is down, and spar's server drops
+	// everything in a scan that carries scan.unreachable. ---
 	siteAssessed := true
 
 	if sc.Recon.Blocked.Vendor != "" {
@@ -134,13 +139,21 @@ func Scan(ctx context.Context, target Target, opts ScanOptions, r report.Reporte
 		}
 	} else if !homeReachable(sc.Recon) {
 		siteAssessed = false
+		explained := false
+		if homeServerError(sc.Recon) != 0 {
+			emit(report.Event{Kind: report.EventPhaseStart, Phase: "checks"})
+			s := runChecks(ctx, sc, checks.OnServerError(), opts)
+			mergeSummary(&summary, &s)
+			emit(report.Event{Kind: report.EventPhaseEnd, Phase: "checks"})
+			explained = s.ByStatus[string(finding.StateBad)] > 0
+		}
 		f, err := sc.Catalog.Render("scan.unreachable", finding.StateBad, finding.Evidence{
 			"Host":         target.Host,
 			"HTTPSError":   homeError(sc.Recon, "https"),
 			"HTTPError":    homeError(sc.Recon, "http"),
 			"ServerStatus": homeServerError(sc.Recon),
 		})
-		if err == nil {
+		if err == nil && !explained {
 			f.CheckID = "scan.unreachable"
 			f.Target = target.String()
 			f.DetectedAt = time.Now().UTC()

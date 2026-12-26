@@ -202,6 +202,16 @@ describe('domains', () => {
     expect((await issues()).length).toBe(1);
   });
 
+  it('takes a takeover found on a site that is down, and leaves the issues of the checks that did not run', async () => {
+    const takeover = 'exposure.subdomain-takeover';
+    scanOutputWith([finding(takeover, 'fail', 'critical')], [end(takeover)]);
+    await checkNow();
+    expect((await issues()).map((i) => i.title)).toEqual([`${takeover} title`, 'leak.stripe-key title']);
+    scanOutputWith([], [end(takeover)]);
+    await checkNow();
+    expect((await issues()).map((i) => i.title)).toEqual(['leak.stripe-key title']);
+  });
+
   it('stops checking a domain whose TXT record is gone', async () => {
     const saved = txt;
     txt = {};

@@ -2,12 +2,14 @@ package scanner
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/miekg/dns"
 	"github.com/swiftmade/spar/scanner/finding"
 	"github.com/swiftmade/spar/scanner/internal/recon"
 	"github.com/swiftmade/spar/scanner/report"
@@ -233,6 +235,90 @@ func TestSiteAnsweringOnlyServerErrorsIsUnreachable(t *testing.T) {
 	}
 	if rec.end("exposure.env") != nil {
 		t.Error("checks ran against a site that only answers 503")
+	}
+}
+
+// dnsWithCNAME starts a DNS server on which every name is an alias of target, and lives on this machine.
+func dnsWithCNAME(t *testing.T, target string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &dns.Server{Listener: l, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg).SetReply(q)
+		hdr := dns.RR_Header{Name: q.Question[0].Name, Rrtype: q.Question[0].Qtype, Class: dns.ClassINET, Ttl: 60}
+		switch hdr.Rrtype {
+		case dns.TypeCNAME:
+			m.Answer = []dns.RR{&dns.CNAME{Hdr: hdr, Target: dns.Fqdn(target)}}
+		case dns.TypeA:
+			m.Answer = []dns.RR{&dns.A{Hdr: hdr, A: net.IPv4(127, 0, 0, 1)}}
+		}
+		_ = w.WriteMsg(m)
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	return l.Addr().String()
+}
+
+// Some services answer an unclaimed domain with a 5xx, so an outage may be a takeover waiting to happen.
+func TestTakeoverIsReportedWhenTheHomePageIsAServerError(t *testing.T) {
+	const takeover = "exposure.subdomain-takeover"
+	answer := func(code int, text string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Server", "Varnish")
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(text))
+		}
+	}
+	unknown := answer(500, "Fastly error: unknown domain: www.example.com. Please check that this domain has been added to a service.")
+
+	for name, tc := range map[string]struct {
+		home       http.HandlerFunc
+		cname      string
+		only, skip []string
+		want       string // the one finding
+		ended      bool   // the takeover check ran
+	}{
+		"unclaimed at Fastly":          {unknown, "acme.global.fastly.net", nil, nil, takeover, true},
+		"selected with --only":         {unknown, "acme.global.fastly.net", []string{takeover}, nil, takeover, true},
+		"left out by --only":           {unknown, "acme.global.fastly.net", []string{"exposure.env"}, nil, "scan.unreachable", false},
+		"left out by --skip":           {unknown, "acme.global.fastly.net", nil, []string{takeover}, "scan.unreachable", false},
+		"claimed, but its app is down": {answer(503, "first byte timeout"), "acme.global.fastly.net", nil, nil, "scan.unreachable", true},
+		"not a service we know":        {unknown, "lb.example.com", nil, nil, "scan.unreachable", true},
+		"never answered":               {drop, "acme.global.fastly.net", nil, nil, "scan.unreachable", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.home)
+			defer srv.Close()
+			_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+			rec := &recorder{}
+			err := Scan(context.Background(), Target{Host: "www.example.com:" + port, Scheme: "http"}, ScanOptions{
+				AllowPrivateIPs: true, PageCrawlLimit: -1, PerHostRequestsPerSecond: 200, DNSServer: dnsWithCNAME(t, tc.cname), Only: tc.only, Skip: tc.skip,
+			}, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := rec.findings()
+			if len(found) != 1 || found[0].CatalogID != tc.want || found[0].Outcome != finding.OutcomeFail {
+				t.Errorf("got findings %+v, want only %s", found, tc.want)
+			}
+			end := rec.end(takeover)
+			if (end != nil) != tc.ended {
+				t.Errorf("takeover check ran: %t", end != nil)
+			}
+			if end != nil && end.Skipped != (tc.want != takeover) {
+				t.Errorf("takeover check skipped: %t", end.Skipped)
+			}
+			for _, e := range rec.events {
+				if e.Kind == report.EventCheckEnd && e.CheckID != takeover {
+					t.Errorf("%s ended, though the site could not be judged", e.CheckID)
+				}
+			}
+			if last := rec.events[len(rec.events)-1]; last.Summary == nil || last.Summary.Grade != "—" {
+				t.Errorf("a site that is down was graded: %+v", last.Summary)
+			}
+		})
 	}
 }
 
