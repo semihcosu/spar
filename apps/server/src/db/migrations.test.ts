@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb } from './db.module.js';
 
 const MIGRATIONS = resolve(import.meta.dirname, '../../drizzle');
@@ -169,5 +169,21 @@ describe('mask_stored_secrets', () => {
     expect(isInFiles('fakepw') || isInFiles('later1')).toBe(false);
     sqlite = new Database(file);
     expect(sqlite.prepare("select count(*) n from findings where details like '%[removed%'").get()).toEqual({ n: 200 });
+  });
+
+  it('starts when the file cannot be rewritten, and tries again the next time', () => {
+    const file = join(dir, 'spar.db');
+    const exec = vi.spyOn(Database.prototype, 'exec').mockImplementationOnce(() => {
+      throw new Error('database or disk is full');
+    });
+    try {
+      for (const version of [0, 1]) {
+        sqlite.close();
+        sqlite = openDb(file).$client;
+        expect(sqlite.pragma('user_version', { simple: true })).toBe(version);
+      }
+    } finally {
+      exec.mockRestore();
+    }
   });
 });

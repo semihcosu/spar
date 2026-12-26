@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { Global, Inject, Module, OnApplicationShutdown } from '@nestjs/common';
+import { Global, Inject, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
@@ -24,9 +24,14 @@ export function openDb(path: string): Db {
   migrate(db, { migrationsFolder: MIGRATIONS });
   // Once: spar wrote without secure_delete before, which left old copies all over the file.
   if (sqlite.pragma('user_version', { simple: true }) === 0) {
-    sqlite.exec('VACUUM');
-    sqlite.pragma('user_version = 1');
-    sqlite.pragma('wal_checkpoint(TRUNCATE)');
+    try {
+      sqlite.exec('VACUUM');
+      sqlite.pragma('user_version = 1');
+      sqlite.pragma('wal_checkpoint(TRUNCATE)');
+    } catch (e) {
+      // It needs as much free disk space as the database takes. Not worth staying down for.
+      new Logger('Database').warn(`Could not clear old copies of data from the database file; the next start tries again: ${(e as Error).message}`);
+    }
   }
   return db;
 }
