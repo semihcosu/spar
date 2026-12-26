@@ -38,6 +38,8 @@ export interface ScanResults {
   findings: NormalizedFinding[];
   /** Secrets in git history, those still in the code included. Missing when nobody looked: only weekly scans do. */
   history?: NormalizedFinding[];
+  /** Set when a weekly scan did not get to look at git history: the checkout was not in full, or it went wrong. */
+  historyMissed?: 'shallow' | 'failed';
   /** Every package trivy found (spar-action ≥ 1.2 sends them), for matching against new advisories later. */
   inventory?: InventoryPackage[];
 }
@@ -67,6 +69,8 @@ const toolStatus = z.object({ version: z.string(), status: z.enum(['ok', 'failed
 const manifestSchema = z.object({
   schema: z.literal(1),
   tools: z.object({ trivy: toolStatus, opengrep: toolStatus, gitleaks: toolStatus }),
+  /** How looking for secrets in git history went. Missing when that was not due, and from older actions. */
+  history: z.enum(['ok', 'shallow', 'failed']).nullish().catch(null),
 });
 
 const trivySchema = z.object({
@@ -216,7 +220,9 @@ export function parseArtifact(zip: Uint8Array): ScanResults {
     }
     if (all.length > MAX_FINDINGS) throw new Error(`The results list more than ${MAX_FINDINGS} findings.`);
   }
-  return { completed, failed, findings: mergeByFingerprint(all).map(withIssueKey), history, inventory };
+  // Without a complete scan of the code nobody looks at history, and that scan's own failure says enough.
+  const historyMissed = manifest.history && !history && !failed.includes('gitleaks') ? (manifest.history === 'shallow' ? 'shallow' : 'failed') : undefined;
+  return { completed, failed, findings: mergeByFingerprint(all).map(withIssueKey), history, historyMissed, inventory };
 }
 
 const withIssueKey = (f: Parsed): NormalizedFinding => ({ ...f, issueKey: issueKeyFor(f) });

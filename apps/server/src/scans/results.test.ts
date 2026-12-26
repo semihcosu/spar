@@ -74,6 +74,18 @@ describe('secrets in git history', () => {
     expect(r.history![0].details.locations).toHaveLength(20);
   });
 
+  it('say why nobody looked, when somebody should have', () => {
+    const missed = (history: unknown, files = {}) =>
+      parseArtifact(zipSync({ 'manifest.json': strToU8(JSON.stringify({ schema: 1, history, tools: Object.fromEntries(Object.keys(ok).map((t) => [t, { version: '1', status: 'ok' }])) })), ...empty, ...files })).historyMissed;
+    expect(missed('failed')).toBe('failed');
+    expect(missed('shallow')).toBe('shallow');
+    expect(missed('ok')).toBe('failed'); // its report is not there
+    expect(missed('ok', { 'gitleaks-history.json': strToU8('{"schema":1,"secr') })).toBe('failed');
+    expect(missed('ok', { 'gitleaks-history.json': strToU8('{"schema":1,"secrets":[]}') })).toBeUndefined();
+    // Not due, an action from before this, or one from after it.
+    for (const other of [undefined, null, 'something new']) expect(missed(other)).toBeUndefined();
+  });
+
   it('are one finding each, however often the report lists them', () => {
     const r = parse({ schema: 1, secrets: [entry(1), entry(1, { Locations: [{ File: 'b.env', StartLine: 1 }] })] });
     expect(r.history).toHaveLength(1);
