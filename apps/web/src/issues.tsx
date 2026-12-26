@@ -28,7 +28,7 @@ export const isUrgent = (i: { severity: Severity; knownExploited: boolean }) => 
 
 const PROMPT_LABEL = 'Copy prompt for AI agent';
 
-/** Fixed because someone said so, which no scan has confirmed yet. */
+/** Fixed because someone said so, which no scan has confirmed yet. For a secret none ever will. */
 const isMarkedFixed = (i: Issue) => i.findings.some((f) => f.status === 'fixed' && f.markedFixedAt);
 /** A secret spar never saw in the code itself. */
 const onlyInHistory = (f: Finding) => f.tool === 'gitleaks-history';
@@ -459,7 +459,7 @@ function IssueRow({ issue, showAsset }: { issue: Issue; showAsset: boolean }) {
             {issue.autoReason && <span className="tag">{AUTO_LABEL[issue.autoReason]}</span>}
             {first.status === 'open' && issue.findings.some((f) => f.reopenedAt) && <span className="warn-text">came back</span>}
             {first.status === 'open' && first.goneAt && <span>{onlyInHistory(first) ? 'only in git history' : 'no longer in the code'}</span>}
-            {isMarkedFixed(issue) && <span>marked fixed, waiting for a scan</span>}
+            {isMarkedFixed(issue) && <span>{issue.kind === 'secret' ? 'marked fixed' : 'marked fixed, waiting for a scan'}</span>}
             {issue.file && (
               <code>
                 {issue.file}
@@ -526,7 +526,7 @@ function IssueDetail({ issue }: { issue: Issue }) {
       )}
       {back && (
         <p className="hint warn-text">
-          {back.markedFixedAt ? `Marked fixed ${ago(back.markedFixedAt)}, but a scan ${ago(back.reopenedAt!)} still found it.` : `This was fixed before, and came back ${ago(back.reopenedAt!)}.`}
+          {back.markedFixedAt ? `Marked fixed ${ago(back.markedFixedAt)}, but a scan ${ago(back.reopenedAt!)} ${issue.kind === 'secret' ? 'found it in the code' : 'still found it'}.` : `This was fixed before, and came back ${ago(back.reopenedAt!)}.`}
           {back.fixedNote && (
             <>
               {' '}

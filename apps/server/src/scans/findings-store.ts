@@ -27,6 +27,7 @@ export class FindingsStore {
    *
    * "Marked fixed" is a claim this look settles: gone confirms it, still there reopens the finding. Only a look
    * from after the claim can: not an older scan arriving late, nor `rematch`, the same packages held against newer advisories.
+   * Nothing confirms it for a secret, so that stays a claim, which can be taken back at any time.
    *
    * New findings are baseline when their source (tool, check, agent area) has never completed on this asset
    * before: a first scan, or a newly added check, describes the asset as it is, and is not news to alert on.
@@ -131,8 +132,7 @@ export class FindingsStore {
           if (!f.goneAt && (f.status !== 'fixed' || f.markedFixedAt)) tx.update(findings).set({ goneAt: at }).where(eq(findings.id, f.id)).run();
         } else if (f.status === 'open') {
           tx.update(findings).set({ status: 'fixed', fixedAt: at, markedFixedAt: null, fixedNote: null, reopenedAt: null }).where(eq(findings.id, f.id)).run();
-        }
-        if (f.status === 'fixed' && f.markedFixedAt && canSettle(f)) {
+        } else if (f.status === 'fixed' && f.markedFixedAt && canSettle(f)) {
           tx.update(findings).set({ markedFixedAt: null }).where(eq(findings.id, f.id)).run();
         }
       }

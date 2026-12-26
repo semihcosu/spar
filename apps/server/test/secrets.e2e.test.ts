@@ -96,9 +96,18 @@ describe('leaked secrets', () => {
       await decide('fixed', 'a', { note: 'Rotated' });
       scan([]);
       expect(await list('open')).toEqual([]);
-      expect((await list('fixed'))[0]).toMatchObject({ title: 'a', markedFixedAt: null });
+      expect((await list('fixed'))[0]).toMatchObject({ title: 'a', markedFixedAt: expect.any(String) }); // still only their word
       scan([secret('a')]);
       expect((await list('open'))[0]).toMatchObject({ title: 'a', goneAt: null, reopenedAt: expect.any(String) });
+    });
+
+    it('can be reopened when that was a mistake, however many scans later', async () => {
+      scan([secret('a')]);
+      await decide('fixed', 'a');
+      scan([]);
+      scan([]);
+      await decide('reopen', 'a');
+      expect(await list('open')).toMatchObject([{ title: 'a', goneAt: expect.any(String), markedFixedAt: null, reopenedAt: null }]);
     });
 
     it('are still gone after taking back that decision', async () => {
@@ -163,18 +172,11 @@ describe('leaked secrets', () => {
       fullScan([], [old('a'), old('b')]);
       fullScan([], [old('a'), old('b')]);
       expect(await titles('open')).toEqual([]);
-      expect(await list('fixed')).toMatchObject([{ title: 'a', markedFixedAt: null }]);
+      expect(await list('fixed')).toMatchObject([{ title: 'a', markedFixedAt: expect.any(String) }]);
       expect(await list('ignored')).toMatchObject([{ title: 'b', ignoredReason: 'Never worked' }]);
       scan([secret('a'), secret('b')]);
       expect(await list('open')).toMatchObject([{ title: 'a', tool: 'gitleaks', goneAt: null, reopenedAt: expect.any(String) }]);
       expect(await titles('ignored')).toEqual(['b']);
-    });
-
-    it('settle a mark at the next scan of the code, without waiting for one of history', async () => {
-      fullScan([], [old('a')]);
-      await decide('fixed', 'a');
-      scan([]);
-      expect(await list('fixed')).toMatchObject([{ title: 'a', markedFixedAt: null }]);
     });
 
     it('stay open when history no longer has them: rewriting it does not rotate anything', async () => {

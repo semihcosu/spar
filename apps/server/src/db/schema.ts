@@ -331,7 +331,10 @@ export const findings = sqliteTable(
     firstSeenAt: integer('first_seen_at', { mode: 'timestamp' }).notNull(),
     lastSeenAt: integer('last_seen_at', { mode: 'timestamp' }).notNull(),
     fixedAt: integer('fixed_at', { mode: 'timestamp' }),
-    /** Someone said it is fixed. The next look at the asset either confirms it (and clears this) or reopens it. */
+    /**
+     * Someone said it is fixed. The next look at the asset either confirms it (and clears this) or reopens it. On a
+     * secret it stays, as no scan can confirm that.
+     */
     markedFixedAt: integer('marked_fixed_at', { mode: 'timestamp' }),
     /** What whoever marked it fixed said about how: a commit, a link. Kept once a scan agrees, and when it comes back. */
     fixedNote: text('fixed_note'),

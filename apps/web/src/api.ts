@@ -122,7 +122,7 @@ export interface Finding {
   justification: Justification | null;
   firstSeenAt: string;
   fixedAt: string | null;
-  /** Someone said it is fixed; the next scan confirms it or reopens it. */
+  /** Someone said it is fixed; the next scan confirms it or reopens it. Stays on a secret, which no scan can confirm. */
   markedFixedAt: string | null;
   /** How it was fixed, from whoever marked it so. */
   fixedNote: string | null;
