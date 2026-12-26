@@ -3,7 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { DB, type Db } from '../db/db.module.js';
 import { assetSources, findings, packages } from '../db/schema.js';
 import { ignoredBy, ruleFinder } from './ignore-rules.js';
-import type { ScanResults } from './results.js';
+import { HISTORY_TOOL, type NormalizedFinding, type ScanResults } from './results.js';
 
 /**
  * Applies one complete look at an asset (a repository scan, a domain check) to its findings. Shared by every
@@ -22,7 +22,8 @@ export class FindingsStore {
    * replaces the asset's.
    *
    * A leaked secret that is gone from the code still works until someone rotates it, which no scan can see. So it
-   * stays open, with `goneAt`, until a person marks it fixed.
+   * stays open, with `goneAt`, until a person marks it fixed. One that is only in git history is the same from the
+   * start. It stays in history when it is rotated, so seeing it there never reopens it, and never undoes an ignore.
    *
    * "Marked fixed" is a claim this look settles: gone confirms it, still there reopens the finding. Only a look
    * from after the claim can: not an older scan arriving late, nor `rematch`, the same packages held against newer advisories.
@@ -60,6 +61,13 @@ export class FindingsStore {
       const canSettle = (f: { markedFixedAt: Date | null }) => !f.markedFixedAt || (!rematch && at > f.markedFixedAt);
       const ruleFor = ruleFinder(tx, assetId);
       const newCves = new Set<string>();
+      const add = (f: NormalizedFinding, goneAt: Date | null = null) => {
+        const rule = ruleFor(f);
+        tx.insert(findings)
+          .values({ ...f, assetId, goneAt, status: 'open', firstSeenRunId: runId, firstSeenAt: at, lastSeenRunId: runId, lastSeenAt: at, ...(rule && ignoredBy(rule)) })
+          .run();
+        if (!completedBefore.has(f.tool)) baseline.push(f.fingerprint);
+      };
       const unchanged: number[] = [];
       for (const f of results.findings) {
         const known = existing.get(f.fingerprint);
@@ -77,12 +85,8 @@ export class FindingsStore {
           goneAt: null,
         };
         if (!known) {
-          const rule = ruleFor(f);
-          tx.insert(findings)
-            .values({ ...f, assetId, status: 'open', firstSeenRunId: runId, firstSeenAt: at, lastSeenRunId: runId, lastSeenAt: at, ...(rule && ignoredBy(rule)) })
-            .run();
+          add(f);
           if (f.vulnerabilityId) newCves.add(f.vulnerabilityId);
-          if (!completedBefore.has(f.tool)) baseline.push(f.fingerprint);
           continue;
         }
         const same =
@@ -121,7 +125,8 @@ export class FindingsStore {
       const seen = new Set(results.findings.map((f) => f.fingerprint));
       const completed = new Set<string>(results.completed);
       for (const f of existing.values()) {
-        if (!completed.has(f.tool) || seen.has(f.fingerprint)) continue;
+        // Only a look at the code says whether a secret is in it.
+        if (!completed.has(f.tool === HISTORY_TOOL ? 'gitleaks' : f.tool) || seen.has(f.fingerprint)) continue;
         if (f.kind === 'secret') {
           if (!f.goneAt && (f.status !== 'fixed' || f.markedFixedAt)) tx.update(findings).set({ goneAt: at }).where(eq(findings.id, f.id)).run();
         } else if (f.status === 'open') {
@@ -130,6 +135,12 @@ export class FindingsStore {
         if (f.status === 'fixed' && f.markedFixedAt && canSettle(f)) {
           tx.update(findings).set({ markedFixedAt: null }).where(eq(findings.id, f.id)).run();
         }
+      }
+      for (const f of results.history ?? []) {
+        if (seen.has(f.fingerprint)) continue;
+        const known = existing.get(f.fingerprint);
+        if (!known) add(f, at);
+        else if (known.status !== 'fixed') tx.update(findings).set({ details: f.details }).where(eq(findings.id, known.id)).run();
       }
       const firstRuns = results.completed.filter((s) => !completedBefore.has(s));
       if (firstRuns.length) tx.insert(assetSources).values(firstRuns.map((source) => ({ assetId, source, firstCompletedAt: at }))).run();

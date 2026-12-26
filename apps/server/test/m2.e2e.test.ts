@@ -157,6 +157,11 @@ describe('M2: scans in CI, collected by spar', () => {
       expect(workflow.jobs.spar.steps[1]).toEqual({ uses: 'swiftmade/spar-action@v1', with: { job: '${{ inputs.job }}' } });
     });
 
+    it('checks out the full history, except on pushes', () => {
+      const workflow = parse(gh.prs.find((p) => p.repo === 'acme/api')!.files[WORKFLOW_PATH]);
+      expect(workflow.jobs.spar.steps[0].with).toEqual({ 'fetch-depth': "${{ github.event_name == 'push' && '1' || '0' }}" });
+    });
+
     it('replaces an outdated workflow through an update PR', async () => {
       const pr = gh.prs.find((p) => p.repo === 'acme/old')!;
       expect(pr.files[WORKFLOW_PATH]).toContain('swiftmade/spar-action@v1');

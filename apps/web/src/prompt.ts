@@ -13,7 +13,7 @@ function describe(f: Finding): string[] {
   return [
     `- Rule: ${[f.ruleId, ...(d.cwe ?? [])].join(', ')}`,
     ...(d.message ? [`- What: ${d.message}`] : []),
-    ...(d.locations ? [`- ${f.goneAt ? 'No longer in the code. It was in' : 'Found in'}: ${d.locations.map((l) => `${l.file}${l.line ? `:${l.line}` : ''}`).join(', ')}`, ...(f.goneAt ? ['- That does not make it safe: it works until it is rotated, so answer "needs a person".'] : []), '- Someone has to rotate this secret where it was issued. Do not print its value.'] : []),
+    ...(d.locations ? [`- ${f.goneAt ? 'Not in the code now. It was in' : 'Found in'}: ${d.locations.map((l) => `${l.file}${l.line ? `:${l.line}` : ''}`).join(', ')}`, ...(d.history ? [`- In git history since commit ${d.history.commit}`] : []), ...(f.goneAt ? ['- That does not make it safe: it works until it is rotated, so answer "needs a person".'] : []), '- Someone has to rotate this secret where it was issued. Do not print its value.'] : []),
     ...(d.resolution ? [`- Suggested fix: ${d.resolution}`] : []),
     ...(d.snippet ? ['', fence(d.snippet)] : []),
     // The checks that carry a prompt of their own say more in it than in their steps for people.

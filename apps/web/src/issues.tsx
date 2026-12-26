@@ -30,6 +30,8 @@ const PROMPT_LABEL = 'Copy prompt for AI agent';
 
 /** Fixed because someone said so, which no scan has confirmed yet. */
 const isMarkedFixed = (i: Issue) => i.findings.some((f) => f.status === 'fixed' && f.markedFixedAt);
+/** A secret spar never saw in the code itself. */
+const onlyInHistory = (f: Finding) => f.tool === 'gitleaks-history';
 /** What can be decided from a list: anything open or ignored; of the fixed, only what a person marked so. */
 const selectable = (i: Issue) => i.findings[0].status !== 'fixed' || isMarkedFixed(i);
 
@@ -456,7 +458,7 @@ function IssueRow({ issue, showAsset }: { issue: Issue; showAsset: boolean }) {
             <span>{KIND[issue.kind]}</span>
             {issue.autoReason && <span className="tag">{AUTO_LABEL[issue.autoReason]}</span>}
             {first.status === 'open' && issue.findings.some((f) => f.reopenedAt) && <span className="warn-text">came back</span>}
-            {first.status === 'open' && first.goneAt && <span>no longer in the code</span>}
+            {first.status === 'open' && first.goneAt && <span>{onlyInHistory(first) ? 'only in git history' : 'no longer in the code'}</span>}
             {isMarkedFixed(issue) && <span>marked fixed, waiting for a scan</span>}
             {issue.file && (
               <code>
@@ -533,7 +535,18 @@ function IssueDetail({ issue }: { issue: Issue }) {
           )}
         </p>
       )}
-      {first.status === 'open' && first.goneAt && <p className="hint warn-text">No longer in the code since a scan {ago(first.goneAt)}, but it works until it is replaced and revoked. Was that done? Then mark it fixed.</p>}
+      {first.status === 'open' && first.goneAt && (
+        <p className="hint warn-text">
+          {onlyInHistory(first) ? 'Only in git history' : `No longer in the code since a scan ${ago(first.goneAt)}${first.details.history ? ', but still in git history' : ''}`}
+          {first.details.history && (
+            <>
+              , since commit <code>{first.details.history.commit.slice(0, 7)}</code>
+              {first.details.history.date && ` of ${date(first.details.history.date)}`}
+            </>
+          )}
+          . It works until it is replaced and revoked. Was that done? Then mark it fixed.
+        </p>
+      )}
       {expired && (
         <p className="hint warn-text">
           Ignored until {date(expired.ignoredUntil!)}, which has passed. The reason was: <em>{expired.ignoredReason}</em>

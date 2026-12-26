@@ -9,12 +9,19 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/bootstrap.js';
 import { loadConfig } from '../src/config.js';
 import { FindingsStore } from '../src/scans/findings-store.js';
-import type { NormalizedFinding, ScanResults } from '../src/scans/results.js';
+import { HISTORY_TOOL, type NormalizedFinding, type ScanResults } from '../src/scans/results.js';
 
 const HOUR = 3600_000;
 
 const secret = (name: string, file = 'config/app.env'): NormalizedFinding => ({
   fingerprint: `secret:generic-api-key:${name}`, issueKey: `single:secret:generic-api-key:${name}`, kind: 'secret', tool: 'gitleaks', ruleId: 'generic-api-key', title: name, severity: 'high', file, line: 1, vulnerabilityId: null, details: { locations: [{ file, line: 1 }] },
+});
+
+/** As results.ts reads it from the action's gitleaks-history.json. */
+const old = (name: string, ...files: string[]): NormalizedFinding => ({
+  ...secret(name, files[0] ?? 'old/app.env'),
+  tool: HISTORY_TOOL,
+  details: { locations: (files.length ? files : ['old/app.env']).map((file) => ({ file, line: 1 })), history: { commit: 'c'.repeat(40), date: '2024-01-02T03:04:05Z' } },
 });
 
 describe('leaked secrets', () => {
@@ -27,6 +34,8 @@ describe('leaked secrets', () => {
   /** One scan of the default branch, each an hour after the one before. */
   const scan = (found: NormalizedFinding[], extra: Partial<ScanResults> = {}) =>
     app.get(FindingsStore).apply(id, { completed: ['gitleaks'], failed: [], findings: found, ...extra }, new Date(Date.now() + ++clock * HOUR), null);
+  /** One that looked through git history too, as the weekly one does. */
+  const fullScan = (found: NormalizedFinding[], history: NormalizedFinding[]) => scan(found, { completed: ['gitleaks', HISTORY_TOOL], history });
   const list = async (status: string) => (await agent.get(`/api/assets/${id}?status=${status}`).expect(200)).body.issues.flatMap((i: { findings: unknown[] }) => i.findings) as Array<{ title: string; goneAt: string | null; reopenedAt: string | null; markedFixedAt: string | null; ignoredReason: string | null; tool: string; details: Record<string, unknown> }>;
   const titles = async (status: string) => (await list(status)).map((f) => f.title).sort();
   const decide = (action: string, name: string, extra = {}) => agent.post('/api/issues').send({ action, issues: [{ assetId: id, key: secret(name).issueKey }], ...extra }).expect(200, { changed: 1 });
@@ -115,6 +124,72 @@ describe('leaked secrets', () => {
       db.prepare("update findings set status = 'fixed', fixed_at = 1").run();
       scan([]);
       expect((await list('fixed'))[0]).toMatchObject({ title: 'a', goneAt: null });
+    });
+  });
+
+  describe('in git history', () => {
+    const isNew = async () => (await agent.get(`/api/assets/${id}`).expect(200)).body.issues.map((i: { title: string; isNew: boolean }) => [i.title, i.isNew]);
+
+    it('are found when they are nowhere else, and are no news the first time', async () => {
+      scan([]);
+      expect(fullScan([], [old('a')]).baseline).toEqual([old('a').fingerprint]);
+      expect((await list('open'))[0]).toMatchObject({ title: 'a', tool: HISTORY_TOOL, goneAt: expect.any(String), details: { history: { commit: 'c'.repeat(40) } } });
+      expect(await isNew()).toEqual([['a', false]]);
+      expect(fullScan([], [old('a'), old('b')]).baseline).toEqual([]);
+      expect(await isNew()).toEqual([['a', false], ['b', true]]);
+    });
+
+    it('are one finding when they are in the code too', async () => {
+      fullScan([secret('a')], [old('a')]);
+      expect(await list('open')).toMatchObject([{ tool: 'gitleaks', goneAt: null, details: { locations: [{ file: 'config/app.env' }] } }]);
+    });
+
+    it('say where they were once they are gone from the code, and forget it when they are back', async () => {
+      scan([secret('a')]);
+      scan([]);
+      const { goneAt } = (await list('open'))[0];
+      fullScan([], [old('a', 'config/app.env', 'src/app.ts')]);
+      expect(await list('open')).toMatchObject([{ goneAt, details: { history: { date: '2024-01-02T03:04:05Z' }, locations: [{ file: 'config/app.env' }, { file: 'src/app.ts' }] } }]);
+      scan([]); // a push, which does not look at history, changes nothing
+      expect((await list('open'))[0].details.history).toBeDefined();
+      scan([secret('a')]);
+      expect(await list('open')).toMatchObject([{ goneAt: null, details: secret('a').details }]);
+    });
+
+    it('stay fixed or ignored there, as a rotated secret never leaves it', async () => {
+      fullScan([], [old('a'), old('b')]);
+      await decide('fixed', 'a');
+      await decide('ignore', 'b', { reason: 'Never worked' });
+      fullScan([], [old('a'), old('b')]);
+      fullScan([], [old('a'), old('b')]);
+      expect(await titles('open')).toEqual([]);
+      expect(await list('fixed')).toMatchObject([{ title: 'a', markedFixedAt: null }]);
+      expect(await list('ignored')).toMatchObject([{ title: 'b', ignoredReason: 'Never worked' }]);
+      scan([secret('a'), secret('b')]);
+      expect(await list('open')).toMatchObject([{ title: 'a', tool: 'gitleaks', goneAt: null, reopenedAt: expect.any(String) }]);
+      expect(await titles('ignored')).toEqual(['b']);
+    });
+
+    it('settle a mark at the next scan of the code, without waiting for one of history', async () => {
+      fullScan([], [old('a')]);
+      await decide('fixed', 'a');
+      scan([]);
+      expect(await list('fixed')).toMatchObject([{ title: 'a', markedFixedAt: null }]);
+    });
+
+    it('stay open when history no longer has them: rewriting it does not rotate anything', async () => {
+      fullScan([], [old('a')]);
+      fullScan([], []);
+      expect(await titles('open')).toEqual(['a']);
+    });
+
+    it('are ignored by a rule, and put aside in tests, only judged by every place they ever were', async () => {
+      scan([secret('a', 'tests/keys.env')]);
+      await decide('ignore', 'a', { reason: 'Fake keys', scope: 'file' });
+      fullScan([secret('a', 'tests/keys.env')], [old('b', 'tests/keys.env'), old('c', 'tests/other.env'), old('d', 'tests/more.env', 'src/app.ts')]);
+      expect(await titles('ignored')).toEqual(['a', 'b']);
+      expect(await titles('auto')).toEqual(['c']);
+      expect(await titles('open')).toEqual(['d']);
     });
   });
 });

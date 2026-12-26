@@ -13,6 +13,8 @@ import { issueKeyFor } from './grouping.js';
 
 export const TOOLS = ['trivy', 'opengrep', 'gitleaks'] as const;
 export type Tool = (typeof TOOLS)[number];
+/** gitleaks looking through git history: a source of its own, as it runs less often than the look at the code. */
+export const HISTORY_TOOL = 'gitleaks-history';
 
 export interface NormalizedFinding {
   fingerprint: string;
@@ -34,6 +36,8 @@ export interface ScanResults {
   completed: string[];
   failed: string[];
   findings: NormalizedFinding[];
+  /** Secrets that are in git history but not in the code. Missing when nobody looked: on pushes and pull requests, and from older actions. */
+  history?: NormalizedFinding[];
   /** Every package trivy found (spar-action ≥ 1.2 sends them), for matching against new advisories later. */
   inventory?: InventoryPackage[];
 }
@@ -57,6 +61,7 @@ const MAX_PACKAGES = 100_000;
 
 const MAX_UNZIPPED_BYTES = 100 * 1024 * 1024;
 const MAX_FINDINGS = 20_000;
+const MAX_HISTORY = 1_000;
 
 const toolStatus = z.object({ version: z.string(), status: z.enum(['ok', 'failed']) });
 const manifestSchema = z.object({
@@ -138,6 +143,21 @@ const gitleaksSchema = z.array(
   }),
 );
 
+/** Secrets that are only in git history, each once: spar-action's history.py. */
+const historySchema = z.object({
+  secrets: z.array(
+    z.object({
+      RuleID: z.string(),
+      Description: z.string().nullish(),
+      SecretSha256: z.string().regex(/^[0-9a-f]{64}$/),
+      /** The first commit it was in. */
+      Commit: z.string().regex(/^[0-9a-f]{40,64}$/),
+      Date: z.iso.datetime({ offset: true }).nullable().catch(null),
+      Locations: z.array(z.object({ File: z.string(), StartLine: z.number().nullish() })).min(1),
+    }),
+  ),
+});
+
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 const SEVERITY: Record<string, Severity> = {
@@ -170,10 +190,11 @@ export function parseArtifact(zip: Uint8Array): ScanResults {
   if (!manifestJson) throw new Error('The results artifact has no manifest.json.');
   const manifest = manifestSchema.parse(manifestJson);
 
-  const completed: Tool[] = [];
+  const completed: string[] = [];
   const failed: Tool[] = [];
   const all: Parsed[] = [];
   let inventory: InventoryPackage[] | undefined;
+  let history: NormalizedFinding[] | undefined;
   for (const tool of TOOLS) {
     const report = read(`${tool}.json`);
     if (manifest.tools[tool].status !== 'ok' || report === undefined) {
@@ -189,9 +210,29 @@ export function parseArtifact(zip: Uint8Array): ScanResults {
     } else {
       all.push(...PARSERS[tool](report));
     }
+    if (tool === 'gitleaks') {
+      history = historyFindings(() => read('gitleaks-history.json'));
+      if (history) completed.push(HISTORY_TOOL);
+    }
     if (all.length > MAX_FINDINGS) throw new Error(`The results list more than ${MAX_FINDINGS} findings.`);
   }
-  return { completed, failed, findings: mergeByFingerprint(all).map((f) => ({ ...f, issueKey: issueKeyFor(f) })), inventory };
+  return { completed, failed, findings: mergeByFingerprint(all).map(withIssueKey), history, inventory };
+}
+
+const withIssueKey = (f: Parsed): NormalizedFinding => ({ ...f, issueKey: issueKeyFor(f) });
+
+/** An extra: whatever is wrong with this report, the scan of the code still counts. */
+function historyFindings(read: () => unknown): NormalizedFinding[] | undefined {
+  let report: unknown;
+  try {
+    report = read();
+  } catch {
+    return undefined;
+  }
+  return historySchema.safeParse(report).data?.secrets.slice(0, MAX_HISTORY).map((s) => {
+    const locations = s.Locations.slice(0, MAX_LOCATIONS).map((l) => ({ file: l.File, line: l.StartLine ?? null }));
+    return withIssueKey({ ...secretFinding(s, locations), tool: HISTORY_TOOL, details: { locations, history: { commit: s.Commit, date: s.Date } } });
+  });
 }
 
 function inventoryOf(report: TrivyReport, usage?: z.infer<typeof usageSchema>): InventoryPackage[] {
@@ -313,21 +354,25 @@ const PARSERS: Record<Exclude<Tool, 'trivy'>, (report: unknown) => Parsed[]> = {
   },
 
   gitleaks(report) {
-    return gitleaksSchema.parse(report).map((s) => ({
-      // The same secret in five files is one leak to rotate, so the key is the secret's hash, not its location.
-      fingerprint: `secret:${s.RuleID}:${s.SecretSha256}`,
-      kind: 'secret' as const,
-      tool: 'gitleaks' as const,
-      ruleId: s.RuleID,
-      title: s.Description ?? `Secret matching ${s.RuleID}`,
-      severity: 'high' as const,
-      file: s.File,
-      line: s.StartLine ?? null,
-      vulnerabilityId: null,
-      details: { locations: [{ file: s.File, line: s.StartLine ?? null }] },
-    }));
+    return gitleaksSchema.parse(report).map((s) => secretFinding(s, [{ file: s.File, line: s.StartLine ?? null }]));
   },
 };
+
+function secretFinding(s: { RuleID: string; Description?: string | null; SecretSha256: string }, locations: Array<{ file: string; line: number | null }>): Parsed {
+  return {
+    // The same secret in five files is one leak to rotate, so the key is the secret's hash, not its location.
+    fingerprint: `secret:${s.RuleID}:${s.SecretSha256}`,
+    kind: 'secret',
+    tool: 'gitleaks',
+    ruleId: s.RuleID,
+    title: s.Description ?? `Secret matching ${s.RuleID}`,
+    severity: 'high',
+    file: locations[0].file,
+    line: locations[0].line,
+    vulnerabilityId: null,
+    details: { locations },
+  };
+}
 
 /** One finding per fingerprint; repeated secrets keep their locations (up to a limit). */
 function mergeByFingerprint(all: Parsed[]): Parsed[] {
