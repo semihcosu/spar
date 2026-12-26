@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { FreshnessService } from '../src/advisories/freshness.service.js';
 import { OsvService } from '../src/advisories/osv.service.js';
 import { AlertsService } from '../src/alerts/alerts.service.js';
@@ -213,5 +213,100 @@ describe('advisories and alerts', () => {
     expect((await open()).some((i) => i.title.startsWith('lodash'))).toBe(false);
     expect(await overview()).toMatchObject({ urgent: { count: 0 }, week: { fixed: 1 } });
     expect((await agent.get('/api/projects')).body.unassigned.exploited).toBe(false);
+  });
+
+  describe('when OSV pages its answer', () => {
+    const LEFT = ['GHSA-left-0001', 'GHSA-left-0002', 'GHSA-left-0003'];
+    const RIGHT = ['GHSA-right-0001', 'GHSA-right-0002'];
+    let paged: number;
+
+    const npm = (name: string) => ({ type: 'npm', target: 'package-lock.json', name, version: '1.0.0', direct: true });
+    const pagedScan = (): ScanResults => ({ ...scan(), inventory: [npm('left'), npm('clean'), npm('right')] });
+    const ids = (results: ScanResults) => results.findings.filter((f) => f.tool === 'osv').map((f) => f.ruleId).sort();
+    const openIds = async () =>
+      ((await agent.get(`/api/assets/${paged}`).expect(200)).body.issues as Array<{ findings: Array<{ ruleId: string; tool: string }> }>).flatMap((i) => i.findings).filter((f) => f.tool === 'osv').map((f) => f.ruleId).sort();
+    const asked = () => gh.osvBatches.map((queries) => queries.map((q) => [q.package.name, q.version, q.page_token]));
+
+    beforeAll(async () => {
+      db.prepare('delete from packages').run(); // the daily match then looks at this repository only
+      paged = Number(db.prepare("insert into assets (type, name) values ('repository', 'acme/paged')").run().lastInsertRowid);
+      for (const [name, found] of [['left', LEFT], ['right', RIGHT]] as const) {
+        for (const id of found) gh.osvVulns[id] = advisory(id, ['npm', name]);
+        gh.osvAffects[`npm|${name}|1.0.0`] = [...found];
+      }
+      store.apply(paged, await osv.resolve(pagedScan()), new Date(), null);
+      expect(await openIds()).toEqual([...LEFT, ...RIGHT]);
+    });
+
+    beforeEach(() => {
+      gh.osvPageSize = Infinity;
+      gh.osvBatches = [];
+      gh.osvTamper = (results) => results;
+      gh.failures = [];
+    });
+
+    it('asks again only for the package with more', async () => {
+      gh.osvPageSize = 4;
+      const resolved = await osv.resolve(pagedScan());
+      expect(resolved.completed).toContain('osv');
+      expect(ids(resolved)).toEqual([...LEFT, ...RIGHT]);
+      expect(asked()).toEqual([[['left', '1.0.0', undefined], ['clean', '1.0.0', undefined], ['right', '1.0.0', undefined]], [['right', '1.0.0', '1']]]);
+    });
+
+    it('goes on for as many rounds as it takes, also for a package OSV did not get to yet', async () => {
+      gh.osvPageSize = 1;
+      const resolved = await osv.resolve(pagedScan());
+      expect(ids(resolved)).toEqual([...LEFT, ...RIGHT]);
+      // "right" gets the same token and no advisories until "left" is done.
+      expect(asked().slice(1)).toEqual([
+        [['left', '1.0.0', '1'], ['right', '1.0.0', '0']],
+        [['left', '1.0.0', '2'], ['right', '1.0.0', '0']],
+        [['right', '1.0.0', '0']],
+        [['right', '1.0.0', '1']],
+      ]);
+    });
+
+    it('keeps pages with their package past the first 1000 packages', async () => {
+      gh.osvPageSize = 1;
+      const filler = Array.from({ length: 999 }, (_, i) => npm(`clean-${i}`));
+      const resolved = await osv.resolve({ ...pagedScan(), inventory: [npm('left'), ...filler, npm('right')] });
+      expect(resolved.findings.filter((f) => f.tool === 'osv').map((f) => [f.details.package, f.ruleId])).toEqual([...LEFT.map((id) => ['left', id]), ...RIGHT.map((id) => ['right', id])]);
+    });
+
+    it('counts an advisory once when two pages have it', async () => {
+      gh.osvPageSize = 4;
+      gh.osvTamper = (results) => (results.length === 1 ? [{ vulns: [{ id: RIGHT[0], modified: gh.osvVulns[RIGHT[0]].modified }, ...results[0].vulns!] }] : results);
+      const resolved = await osv.resolve(pagedScan());
+      expect(resolved.findings.find((f) => f.ruleId === RIGHT[0])!.details.advisories).toEqual([RIGHT[0]]);
+      expect(ids(resolved)).toEqual([...LEFT, ...RIGHT]);
+    });
+
+    let token = 0;
+    it.each<[string, RegExp, () => void]>([
+      ['the second page fails', /503/, () => {
+        gh.osvPageSize = 4;
+        gh.failures = [{ match: /^POST \/osv\/querybatch$/, status: 503, message: 'down', times: 1, after: 1 }];
+      }],
+      ['a token never changes', /same page/, () => (gh.osvTamper = (results) => results.map(() => ({ next_page_token: 'again' })))],
+      ['tokens never end', /50 requests/, () => (gh.osvTamper = (results) => results.map(() => ({ next_page_token: `t${token++}` })))],
+      ['a result is missing', /2 results for 3 packages/, () => (gh.osvTamper = (results) => results.slice(0, -1))],
+      ['an advisory comes back under another id', /GHSA-asked-0001/, () => {
+        gh.osvVulns['GHSA-asked-0001'] = advisory('GHSA-other-0001', ['npm', 'right']);
+        gh.osvTamper = (results) => results.map((r, i) => (i === 2 ? { vulns: [{ id: 'GHSA-asked-0001', modified: '2026-01-01T00:00:00Z' }] } : r));
+      }],
+    ])('closes nothing when %s', async (_, error, breakOsv) => {
+      breakOsv();
+      const resolved = await osv.resolve(pagedScan());
+      expect(resolved).toEqual(pagedScan()); // as trivy made them
+      expect(osv.lastError).toMatch(error);
+      store.apply(paged, resolved, new Date(), null);
+      expect(await openIds()).toEqual([...LEFT, ...RIGHT]);
+
+      breakOsv();
+      osv.lastError = null;
+      await freshness.run();
+      expect(osv.lastError).toMatch(error);
+      expect(await openIds()).toEqual([...LEFT, ...RIGHT]);
+    });
   });
 });
