@@ -55,9 +55,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history on pull requests, to report only issues the PR introduces, and on weekly and manual scans,
-          # to find secrets in it.
-          fetch-depth: \${{ github.event_name == 'push' && '1' || '0' }}
+          # Full history on pull requests, to report only issues the PR introduces, and on the weekly scan, to find
+          # secrets in it.
+          fetch-depth: \${{ (github.event_name == 'pull_request' || github.event_name == 'schedule') && '0' || '1' }}
       - uses: ${actionRef}
         with:
           job: \${{ inputs.job }}
