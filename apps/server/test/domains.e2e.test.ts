@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/bootstrap.js';
 import { loadConfig } from '../src/config.js';
 import { DB, type Db } from '../src/db/db.module.js';
-import { alerts } from '../src/db/schema.js';
+import { alerts, findings } from '../src/db/schema.js';
 import { DomainsService } from '../src/domains/domains.service.js';
 import { FindingsStore } from '../src/scans/findings-store.js';
 
@@ -270,6 +270,47 @@ describe('domains', () => {
       'transport.hsts': 'news',
       'dns.spf': 'baseline', // never tried before, like a check that a new version of spar adds
     });
+  });
+
+  it('says which checks got no answer, and which open issues wait for one', async () => {
+    const reason = 'no usable answer from /.env';
+    const page = async () => (await agent.get(`/api/assets/${id}`).expect(200)).body;
+    const unchecked = async () => Object.fromEntries((await page()).issues.map((i: { title: string; unchecked: string | null }) => [i.title, i.unchecked]));
+    const listed = async () => (await agent.get('/api/projects').expect(200)).body.unassigned.assets.find((a: { id: number }) => a.id === id).domain;
+
+    scanOutput(finding('exposure.env', 'fail', 'critical'), finding('dns.spf', 'fail'));
+    await checkNow();
+    expect((await page()).domain.incomplete).toEqual([]);
+    // Times are kept in seconds, and this test takes less than one.
+    app.get<Db>(DB).update(findings).set({ lastSeenAt: new Date(0) }).where(eq(findings.assetId, id)).run();
+
+    scanOutputWith(
+      [finding('dns.spf', 'fail'), JSON.stringify({ kind: 'error', check_id: 'headers.csp', err: 'boom' })],
+      [
+        end('exposure.env', { check_name: '/.env file', skipped: true, incomplete: true, skip_reason: reason }),
+        end('dns.spf', { check_name: 'SPF', skipped: true, incomplete: true, skip_reason: 'partly' }),
+        end('headers.csp'),
+        end('transport.hsts', { check_name: 'HSTS', skipped: true, skip_reason: 'the site has no https' }),
+        end('leak.stripe-key', { skipped: true }), // as a scanner from before `incomplete` says it
+        end('dns.caa', { check_name: 'DNS CAA', skipped: true, incomplete: true, skip_reason: 'never an issue' }),
+      ],
+    );
+    await checkNow();
+    expect((await page()).domain.incomplete).toEqual([
+      { check: 'exposure.env', name: '/.env file', reason },
+      { check: 'headers.csp', name: 'headers.csp', reason: 'the check failed' },
+      { check: 'dns.spf', name: 'SPF', reason: 'partly' },
+    ]);
+    expect(await listed()).toMatchObject({ incomplete: 3 });
+    expect(await unchecked()).toEqual({ 'exposure.env title': reason, 'dns.spf title': null }); // SPF was seen again
+
+    scanOutput(finding('scan.unreachable', 'fail', 'high'));
+    await checkNow();
+    expect((await page()).domain.incomplete).toEqual([]); // lastError says it all
+    scanOutput(finding('dns.spf', 'fail'));
+    await checkNow();
+    expect(await listed()).toMatchObject({ incomplete: 0 });
+    expect(await unchecked()).toEqual({ 'dns.spf title': null });
   });
 
   it('leaves a repository tool its baseline, though it failed on the first scan', () => {
