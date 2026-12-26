@@ -149,7 +149,7 @@ export class DomainsService implements OnApplicationBootstrap, OnApplicationShut
       const output = parseScanOutput(await this.runScanner(domain.hostname));
       if (output.ok) {
         this.keepIcon(assetId, output.icon);
-        await this.alerts.afterApply(assetId, this.store.apply(assetId, output.results, at, null));
+        await this.alerts.afterApply(assetId, this.store.apply(assetId, output.results, at, null, { triesCount: true }));
       }
       else error = output.error;
     } catch (e) {

@@ -3,11 +3,15 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/bootstrap.js';
 import { loadConfig } from '../src/config.js';
+import { DB, type Db } from '../src/db/db.module.js';
+import { alerts } from '../src/db/schema.js';
 import { DomainsService } from '../src/domains/domains.service.js';
+import { FindingsStore } from '../src/scans/findings-store.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'spar-domains-'));
 const output = join(dir, 'output.ndjson');
@@ -238,5 +242,40 @@ describe('domains', () => {
     await agent.delete(`/api/domains/${id}`).send({}).expect(200);
     await agent.get(`/api/assets/${id}`).expect(404);
     expect((await agent.get('/api/projects')).body.projects[0]).toMatchObject({ assets: [], openIssues: {} });
+  });
+
+  it('takes what a check finds on its first try as the baseline, and what it finds after a failed one as news', async () => {
+    const unread = { skipped: true, incomplete: true };
+    const key = (fingerprint: string) => finding('leak.stripe-key', 'fail', 'critical', { fingerprint });
+    const alerted = () => Object.fromEntries(app.get<Db>(DB).select().from(alerts).where(eq(alerts.assetId, id)).all().map((a) => [a.fingerprint, a.baseline ? 'baseline' : 'news']));
+
+    // A scan that could not look at the site at all was nobody's first try.
+    scanOutput(finding('scan.unreachable', 'fail', 'high'));
+    id = (await agent.post('/api/domains').send({ hostname: 'blog.example.com' }).expect(201)).body.id;
+    const { record } = (await agent.get(`/api/assets/${id}`)).body.domain;
+    txt = { [record.name]: [[record.value]] };
+    await agent.post(`/api/domains/${id}/verify`).send({}).expect(200);
+    await domains.idle();
+    scanOutputWith([key('sk_l…abcd'), finding('headers.csp', 'fail', 'critical')], [end('leak.stripe-key', unread), end('headers.csp'), end('exposure.env', unread), end('transport.hsts', { skipped: true })]);
+    await checkNow();
+    expect(alerted()).toEqual({ 'leak.stripe-key:sk_l…abcd': 'baseline', 'headers.csp': 'baseline' });
+
+    scanOutput(key('sk_l…abcd'), key('sk_l…wxyz'), finding('headers.csp', 'fail', 'critical'), finding('exposure.env', 'fail', 'critical'), finding('transport.hsts', 'fail', 'critical'), finding('dns.spf', 'fail', 'critical'));
+    await checkNow();
+    expect(alerted()).toEqual({
+      'leak.stripe-key:sk_l…abcd': 'baseline',
+      'leak.stripe-key:sk_l…wxyz': 'news',
+      'headers.csp': 'baseline',
+      'exposure.env': 'news',
+      'transport.hsts': 'news',
+      'dns.spf': 'baseline', // never tried before, like a check that a new version of spar adds
+    });
+  });
+
+  it('leaves a repository tool its baseline, though it failed on the first scan', () => {
+    const store = app.get(FindingsStore);
+    const old = { fingerprint: 'trivy:old', issueKey: 'single:trivy:old', kind: 'code', tool: 'trivy', ruleId: 'old', title: 'Old', severity: 'critical', file: null, line: null, vulnerabilityId: null, details: {} } as const;
+    store.apply(id, { completed: [], failed: ['trivy'], findings: [] }, new Date(), null);
+    expect(store.apply(id, { completed: ['trivy'], failed: [], findings: [old] }, new Date(), null).baseline).toEqual(['trivy:old']);
   });
 });

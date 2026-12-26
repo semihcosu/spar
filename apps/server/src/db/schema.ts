@@ -515,7 +515,8 @@ export interface AdvisoryData {
 
 /**
  * When each source (a tool, a scanner check, an agent area) first completed on an asset. Findings from a
- * source's first run are the asset's baseline, not news, so they never alert.
+ * source's first run are the asset's baseline, not news, so they never alert. For the checks of a domain it is
+ * when each was first tried, completed or not (`triesCount` in FindingsStore.apply).
  */
 export const assetSources = sqliteTable(
   'asset_sources',
