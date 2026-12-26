@@ -218,11 +218,11 @@ describe('advisories and alerts', () => {
   describe('a finding that comes back', () => {
     let id = 0;
     let clock = 0;
-    const secret = (name: string): NormalizedFinding => ({ fingerprint: `secret:${name}`, issueKey: `single:secret:${name}`, kind: 'secret', tool: 'gitleaks', ruleId: 'acme-key', title: name, severity: 'critical', file: '.env', line: 1, vulnerabilityId: null, details: {} });
+    const flaw = (name: string): NormalizedFinding => ({ fingerprint: `flaw:${name}`, issueKey: `single:flaw:${name}`, kind: 'code', tool: 'opengrep', ruleId: 'acme-rule', title: name, severity: 'critical', file: 'src/app.ts', line: 1, vulnerabilityId: null, details: {} });
     // Scans from an hour ago, a second apart: spar catching up on runs that all finished before it alerts on any.
-    const apply = (...found: NormalizedFinding[]) => store.apply(id, { completed: ['gitleaks', 'trivy'], failed: [], findings: found }, new Date(Date.now() - 3600_000 + ++clock * 1000), null);
+    const apply = (...found: NormalizedFinding[]) => store.apply(id, { completed: ['opengrep', 'trivy'], failed: [], findings: found }, new Date(Date.now() - 3600_000 + ++clock * 1000), null);
     const look = (...found: NormalizedFinding[]) => alerts.afterApply(id, apply(...found));
-    const decide = (action: string, name: string, extra = {}) => agent.post('/api/issues').send({ action, issues: [{ assetId: id, key: `single:secret:${name}` }], ...extra }).expect(200, { changed: 1 });
+    const decide = (action: string, name: string, extra = {}) => agent.post('/api/issues').send({ action, issues: [{ assetId: id, key: `single:flaw:${name}` }], ...extra }).expect(200, { changed: 1 });
 
     beforeEach(async () => {
       id = Number(db.prepare("insert into assets (type, name) values ('repository', 'acme/back')").run().lastInsertRowid);
@@ -231,13 +231,13 @@ describe('advisories and alerts', () => {
     });
 
     it('alerts again, once each time it returns', async () => {
-      await look(secret('key'));
+      await look(flaw('eval'));
       expect(gh.alerts).toEqual([expect.stringMatching(/a new issue needs attention\*\n• \*critical\* — /)]);
       for (const sent of [2, 3]) {
         await look();
         expect(gh.alerts).toHaveLength(sent - 1);
-        await look(secret('key'));
-        await look(secret('key'));
+        await look(flaw('eval'));
+        await look(flaw('eval'));
         await alerts.evaluate();
         expect(gh.alerts).toHaveLength(sent);
         expect(gh.alerts.at(-1)).toMatch(/spar: an issue needs attention\*\n• \*critical, came back\* — /);
@@ -246,24 +246,24 @@ describe('advisories and alerts', () => {
 
     it('alerts when it was there at the first scan', async () => {
       db.prepare('delete from asset_sources where asset_id = ?').run(id);
-      await look(secret('key'));
+      await look(flaw('eval'));
       expect(gh.alerts).toEqual([]);
       await look();
-      await look(secret('key'));
+      await look(flaw('eval'));
       expect(gh.alerts).toHaveLength(1);
     });
 
     it('alerts when it came back before the first scan was looked at', async () => {
       db.prepare('delete from asset_sources where asset_id = ?').run(id);
-      const first = apply(secret('key'));
+      const first = apply(flaw('eval'));
       apply();
-      apply(secret('key'));
+      apply(flaw('eval'));
       await alerts.afterApply(id, first);
       expect(gh.alerts).toHaveLength(1);
     });
 
     it('alerts when it is exploited in the wild', async () => {
-      const cve: NormalizedFinding = { ...secret('cve'), kind: 'dependency', tool: 'trivy', severity: 'high', vulnerabilityId: 'CVE-2021-23337', details: { ecosystem: 'npm', package: 'lodash', installedVersion: '4.17.20' } };
+      const cve: NormalizedFinding = { ...flaw('cve'), kind: 'dependency', tool: 'trivy', severity: 'high', vulnerabilityId: 'CVE-2021-23337', details: { ecosystem: 'npm', package: 'lodash', installedVersion: '4.17.20' } };
       await look(cve);
       await look();
       await look(cve);
@@ -273,25 +273,25 @@ describe('advisories and alerts', () => {
     });
 
     it('alerts when a scan contradicts a person who marked it fixed, but not when a person reopens it', async () => {
-      await look(secret('key'));
-      await decide('fixed', 'key');
-      await decide('reopen', 'key');
-      await look(secret('key'));
+      await look(flaw('eval'));
+      await decide('fixed', 'eval');
+      await decide('reopen', 'eval');
+      await look(flaw('eval'));
       expect(gh.alerts).toHaveLength(1);
-      await decide('fixed', 'key');
+      await decide('fixed', 'eval');
       clock += 7200; // a scan from after the mark
-      await look(secret('key'));
-      await decide('ignore', 'key', { reason: 'Test key' });
-      await decide('reopen', 'key');
-      await look(secret('key'));
+      await look(flaw('eval'));
+      await decide('ignore', 'eval', { reason: 'Not reachable' });
+      await decide('reopen', 'eval');
+      await look(flaw('eval'));
       expect(gh.alerts).toHaveLength(2);
     });
 
     it('stays quiet while an ignore rule covers it, and when an ignore expires', async () => {
-      await look(secret('one'), secret('two'));
-      await look(secret('two'));
-      await decide('ignore', 'two', { reason: 'Test keys', scope: 'file' });
-      await look(secret('one'), secret('two'));
+      await look(flaw('one'), flaw('two'));
+      await look(flaw('two'));
+      await decide('ignore', 'two', { reason: 'Not reachable', scope: 'file' });
+      await look(flaw('one'), flaw('two'));
       const statuses = () => db.prepare('select status from findings where asset_id = ?').pluck().all(id);
       expect(statuses()).toEqual(['ignored', 'ignored']);
       db.prepare('update ignore_rules set until = 1 where asset_id = ?').run(id);
@@ -302,30 +302,30 @@ describe('advisories and alerts', () => {
     });
 
     it('alerts on the daily run when spar stopped before it could', async () => {
-      await look(secret('key'));
+      await look(flaw('eval'));
       apply();
-      apply(secret('key'));
+      apply(flaw('eval'));
       await alerts.evaluate();
       expect(gh.alerts).toHaveLength(2);
     });
 
     it('retries for a day, as one alert, and then drops it', async () => {
       const refuse = () => gh.failures.push({ match: /^POST \/hooks\/alerts$/, status: 500, message: 'down', times: 1 });
-      await look(secret('key'));
+      await look(flaw('eval'));
       await look();
       refuse();
-      await look(secret('key'));
+      await look(flaw('eval'));
       expect(gh.alerts).toHaveLength(1);
       await look(); // fixed and back again before the first return was delivered
-      await look(secret('key'));
-      await look(secret('key'));
+      await look(flaw('eval'));
+      await look(flaw('eval'));
       expect(gh.alerts).toHaveLength(2);
 
       await look();
       refuse();
-      await look(secret('key'));
+      await look(flaw('eval'));
       db.prepare('update alerts set created_at = created_at - 90000 where asset_id = ?').run(id);
-      await look(secret('key'));
+      await look(flaw('eval'));
       expect(gh.alerts).toHaveLength(2);
     });
   });
