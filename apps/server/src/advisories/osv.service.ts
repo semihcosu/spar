@@ -12,10 +12,13 @@ import { osvEcosystem, osvVersion } from './ecosystems.js';
 export const OSV_TOOL = 'osv';
 const BATCH = 1000; // OSV's limit per querybatch request
 const MAX_ROUNDS = 50; // requests for one batch: far more than real packages need
+const MAX_STALLED = 3; // of those, in a row without getting any further
 const FETCH_CONCURRENCY = 8;
+const TIMEOUT_MS = 30_000;
+const BATCH_TIMEOUT_MS = 40_000; // OSV matches a batch for up to 35 s, then answers with what it has (its query_affected.go, see query())
 
 const batchSchema = z.object({
-  results: z.array(z.object({ vulns: z.array(z.object({ id: z.string(), modified: z.string() })).optional(), next_page_token: z.string().optional() })),
+  results: z.array(z.object({ vulns: z.array(z.object({ id: z.string(), modified: z.string() })).optional(), next_page_token: z.string().nullish() })),
 });
 const vulnSchema = z.object({
   id: z.string(),
@@ -138,11 +141,15 @@ export class OsvService {
    * The advisories of each query, in the order of the queries. OSV pages its answer when one query, or all of a
    * request together, match too many; each unfinished query then has its own token. Throws rather than return part
    * of an answer: an advisory missing here is taken for fixed.
+   *
+   * A query OSV did not get to before its time ran out gets its own token back. Its documentation does not say so;
+   * its server's source does (google/osv.dev, go/internal/api/query_affected.go, read in December 2026).
    */
   private async query(queries: Array<{ ecosystem: string; name: string; version: string }>): Promise<Array<Array<{ id: string; modified: string }>>> {
     const found = queries.map(() => new Map<string, string>());
     for (let i = 0; i < queries.length; i += BATCH) {
       let pending: Array<{ index: number; token?: string }> = queries.slice(i, i + BATCH).map((_, n) => ({ index: i + n }));
+      let stalled = 0;
       for (let round = 1; pending.length; round++) {
         if (round > MAX_ROUNDS) throw new Error(`OSV did not finish its answer in ${MAX_ROUNDS} requests`);
         const body = {
@@ -158,8 +165,8 @@ export class OsvService {
           const token = results[n].next_page_token;
           return token ? [{ index, token }] : [];
         });
-        // One query may get its token back: OSV did not get to it this time. All of them means it is not moving.
-        if (next.length === pending.length && next.every((q, n) => q.token === pending[n].token)) throw new Error('OSV keeps sending the same page');
+        stalled = next.length === pending.length && next.every((q, n) => q.token === pending[n].token) ? stalled + 1 : 0;
+        if (stalled === MAX_STALLED) throw new Error('OSV keeps sending the same page');
         pending = next;
       }
     }
@@ -192,15 +199,15 @@ export class OsvService {
   }
 
   private async post(path: string, body: unknown): Promise<unknown> {
-    return this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, BATCH_TIMEOUT_MS);
   }
 
   private async get(path: string): Promise<unknown> {
     return this.request(path, {});
   }
 
-  private async request(path: string, init: RequestInit): Promise<unknown> {
-    const res = await fetch(`${this.config.vulnerabilityIntel!.osvUrl}${path}`, { ...init, signal: AbortSignal.timeout(30_000) });
+  private async request(path: string, init: RequestInit, timeoutMs = TIMEOUT_MS): Promise<unknown> {
+    const res = await fetch(`${this.config.vulnerabilityIntel!.osvUrl}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw new Error(`OSV answered ${res.status} for ${path.split('?')[0]}`);
     return res.json();
   }

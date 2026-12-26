@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FreshnessService } from '../src/advisories/freshness.service.js';
 import { OsvService } from '../src/advisories/osv.service.js';
 import { AlertsService } from '../src/alerts/alerts.service.js';
@@ -279,6 +279,25 @@ describe('advisories and alerts', () => {
       const resolved = await osv.resolve(pagedScan());
       expect(resolved.findings.find((f) => f.ruleId === RIGHT[0])!.details.advisories).toEqual([RIGHT[0]]);
       expect(ids(resolved)).toEqual([...LEFT, ...RIGHT]);
+    });
+
+    it('takes a null token for the last page', async () => {
+      gh.osvTamper = (results) => results.map((r) => ({ ...r, next_page_token: null }));
+      expect(ids(await osv.resolve(pagedScan()))).toEqual([...LEFT, ...RIGHT]);
+    });
+
+    it('asks again when OSV did not get to the last package twice in a row', async () => {
+      gh.osvPageSize = 4;
+      gh.osvTamper = (results) => (gh.osvBatches.length === 2 || gh.osvBatches.length === 3 ? [{ next_page_token: '1' }] : results);
+      expect(ids(await osv.resolve(pagedScan()))).toEqual([...LEFT, ...RIGHT]);
+      expect(gh.osvBatches).toHaveLength(4);
+    });
+
+    it('waits for a batch longer than the 35 seconds OSV gives itself', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      await osv.resolve(pagedScan());
+      expect(Math.max(...timeout.mock.calls.map(([ms]) => ms))).toBeGreaterThan(35_000);
+      timeout.mockRestore();
     });
 
     let token = 0;

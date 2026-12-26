@@ -30,7 +30,7 @@ export interface FakeRun {
 }
 
 type OsvQuery = { package: { ecosystem: string; name: string }; version: string; page_token?: string };
-type OsvResult = { vulns?: Array<{ id: string; modified: string }>; next_page_token?: string };
+type OsvResult = { vulns?: Array<{ id: string; modified: string }>; next_page_token?: string | null };
 
 interface FakePr {
   number: number;
