@@ -30,9 +30,9 @@ export const MAX_LOCATIONS = 20;
 
 const filesOf = (f: Pick<Judged, 'file' | 'details'>) => (Array.isArray(f.details.locations) ? (f.details.locations as Array<{ file: string }>).map((l) => l.file) : f.file ? [f.file] : []);
 
-/** Whether a secret is, or once was, somewhere that matters. Stored, as a scan only says where it is now. */
+/** Whether a secret is, or once was, somewhere that matters, or may have been: see MAX_LOCATIONS. Stored, as a scan only says where it is now. */
 export const seenOutsideTests = (f: Pick<Judged, 'kind' | 'file' | 'details' | 'seenOutsideTests'>): boolean =>
-  f.kind === 'secret' && (!!f.seenOutsideTests || filesOf(f).some((x) => !TEST_FILE.test(x) && !EXAMPLE_FILE.test(x)));
+  f.kind === 'secret' && (!!f.seenOutsideTests || filesOf(f).length >= MAX_LOCATIONS || filesOf(f).some((x) => !TEST_FILE.test(x) && !EXAMPLE_FILE.test(x)));
 
 /** One copy in the app is enough to show it, so every place it was ever found has to be a test or an example. */
 function secretReason(f: Judged): AutoReason | null {

@@ -265,6 +265,13 @@ describe('leaked secrets', () => {
       expect(await titles('open')).toEqual(['a']);
     });
 
+    it('stay open when they were in more places than spar keeps', async () => {
+      const files = Array.from({ length: 20 }, (_, i) => ({ file: `tests/${i}.env`, line: 1 }));
+      scan([{ ...inTests, details: { locations: files } }]);
+      scan([inTests]);
+      expect(await titles('open')).toEqual(['a']);
+    });
+
     it('stay open when that copy was found before spar kept track of it', async () => {
       scan([inBoth]);
       db.prepare('update findings set seen_outside_tests = null').run();

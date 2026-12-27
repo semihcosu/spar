@@ -7,7 +7,7 @@ import { openPullRequests, orNull } from '../github/github-api.js';
 import { GitHubAppService } from '../github/github-app.service.js';
 import { LICENSES_TOOL } from '../licenses/licenses.service.js';
 import { countIssues, describeIssue, groupIssues, SEVERITY_RANK } from '../scans/grouping.js';
-import { autoReason } from '../scans/auto-ignore.js';
+import { autoReason, seenOutsideTests } from '../scans/auto-ignore.js';
 import { ruleFinder } from '../scans/ignore-rules.js';
 import type { NormalizedFinding, ScanResults } from '../scans/results.js';
 
@@ -54,9 +54,19 @@ export class ReviewService {
     const known = new Set(baseline.filter((f) => f.status === 'ignored' || !f.goneAt).map((f) => f.fingerprint));
     // Until licenses were checked on the default branch, spar cannot tell which ones the PR brings.
     const licensesKnown = !!this.db.select().from(assetSources).where(and(eq(assetSources.assetId, repo.assetId), eq(assetSources.source, LICENSES_TOOL))).get();
+    // Whatever its status: a key that was once in the app is real, also where this PR puts it in a test.
+    const real = new Set(
+      this.db
+        .select({ fingerprint: findings.fingerprint, kind: findings.kind, file: findings.file, details: findings.details, seenOutsideTests: findings.seenOutsideTests })
+        .from(findings)
+        .where(and(eq(findings.assetId, repo.assetId), eq(findings.kind, 'secret')))
+        .all()
+        .filter(seenOutsideTests)
+        .map((f) => f.fingerprint),
+    );
     const ruleFor = ruleFinder(this.db, repo.assetId);
     const added = results.findings
-      .filter((f) => !known.has(f.fingerprint) && !ruleFor(f) && !autoReason(f, { host: false, knownExploited: false, epss: null }) && (licensesKnown || f.kind !== 'license'))
+      .filter((f) => !known.has(f.fingerprint) && !ruleFor(f) && !autoReason({ ...f, seenOutsideTests: real.has(f.fingerprint) }, { host: false, knownExploited: false, epss: null }) && (licensesKnown || f.kind !== 'license'))
       .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.title.localeCompare(b.title));
     // "Fixed" needs a full scan: opengrep only reports what a PR introduces, so only trivy and gitleaks count.
     const reported = new Set(results.findings.map((f) => f.fingerprint));

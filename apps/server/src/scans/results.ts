@@ -2,7 +2,7 @@ import { MAX_LOCATIONS } from './auto-ignore.js';
 import { createHash } from 'node:crypto';
 import { unzipSync } from 'fflate';
 import { z } from 'zod';
-import type { FindingKind, PackageUse, Severity } from '../db/schema.js';
+import type { FindingKind, HistoryMissed, PackageUse, Severity } from '../db/schema.js';
 import { issueKeyFor } from './grouping.js';
 
 /**
@@ -39,7 +39,7 @@ export interface ScanResults {
   /** Secrets in git history, those still in the code included. Missing when nobody looked: only weekly scans do. */
   history?: NormalizedFinding[];
   /** Set when a weekly scan did not get to look at git history: the checkout was not in full, or it went wrong. */
-  historyMissed?: 'shallow' | 'failed';
+  historyMissed?: HistoryMissed['reason'];
   /** Every package trivy found (spar-action ≥ 1.2 sends them), for matching against new advisories later. */
   inventory?: InventoryPackage[];
 }

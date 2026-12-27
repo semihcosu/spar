@@ -595,12 +595,18 @@ describe('M2: scans in CI, collected by spar', () => {
       prRun(13, leak);
       await scans.collect(201);
       expect(commentOn(13)[0].body).toContain('**Secret:** Generic API key');
+      prRun(14, { ...empty, gitleaks: gitleaks(['test/b.test.env'], hash) }); // was in the app, so it is real in a test too
+      await scans.collect(201);
+      expect(commentOn(14)[0].body).toContain('**Secret:** Generic API key');
+      prRun(15, { ...empty, gitleaks: gitleaks(['test/c.test.env'], 'c'.repeat(64)) }); // never anywhere else: made up
+      await scans.collect(201);
+      expect(commentOn(15)).toEqual([]);
       await agent.post('/api/issues').send({ action: 'fixed', issues: [{ assetId: assetOf(201), key: `single:secret:generic-api-key:${hash}` }] }).expect(200, { changed: 1 });
     });
 
     it('lists reviewed pull requests on the repository page', async () => {
       const { pullRequests } = await findingsOf(201);
-      expect(pullRequests.map((p: { number: number }) => p.number).sort((a: number, b: number) => a - b)).toEqual([7, 9, 10, 11, 12, 13]);
+      expect(pullRequests.map((p: { number: number }) => p.number).sort((a: number, b: number) => a - b)).toEqual([7, 9, 10, 11, 12, 13, 14]);
       expect(pullRequests.find((p: { number: number }) => p.number === 7)).toMatchObject({ newCount: 0, fixedCount: 1 });
     });
   });
@@ -630,6 +636,33 @@ describe('M2: scans in CI, collected by spar', () => {
       expect(await noteOf({ event: 'schedule', artifact: artifact(nothing, [], { status: 'failed' }) })).toMatch(/git history/i);
       expect(await noteOf({ event: 'schedule', artifact: artifact(nothing, [], { status: 'shallow' }) })).toMatch(/in full/);
       expect(await noteOf({ event: 'schedule', artifact: artifact(nothing, ['opengrep'], { status: 'failed' }) })).toMatch(/opengrep.*git history/i);
+    });
+
+    it('keeps saying so until a weekly scan could look, whatever is scanned in between', async () => {
+      const missed = async () => (await findingsOf(201)).historyMissed;
+      const weekly = async (status: 'ok' | 'failed' | 'shallow') => {
+        addRun('api', { event: 'schedule', artifact: artifact(nothing, [], { status, ...(status === 'ok' && { secrets: [] }) }) });
+        await scans.collect(201);
+      };
+      await weekly('ok');
+      expect(await missed()).toBeNull();
+      await weekly('failed');
+      const first = await missed();
+      expect(first).toEqual({ reason: 'failed', since: expect.any(String) });
+      addRun('api', { artifact: artifact(nothing) });
+      await scans.collect(201);
+      expect(await missed()).toEqual(first);
+      await weekly('shallow');
+      expect(await missed()).toEqual({ reason: 'shallow', since: first.since });
+      await weekly('ok');
+      expect(await missed()).toBeNull();
+
+      const { finish } = slow({ artifact: artifact(nothing, [], { status: 'failed' }) }); // overtaken by a push
+      addRun('api', { artifact: artifact(nothing) });
+      await scans.collect(201);
+      await finish();
+      expect(await missed()).toMatchObject({ reason: 'failed' });
+      await weekly('ok');
     });
 
     it('takes only that from a weekly scan that finished after a newer one, and once', async () => {

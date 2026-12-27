@@ -68,8 +68,16 @@ export const assets = sqliteTable('assets', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   type: text('type', { enum: ASSET_TYPES }).notNull(),
   name: text('name').notNull(),
+  /** Set while the weekly look for secrets in its git history does not work: why, and since when. */
+  historyMissed: text('history_missed', { mode: 'json' }).$type<HistoryMissed>(),
   createdAt: createdAt(),
 });
+
+export interface HistoryMissed {
+  /** The checkout was not in full, or it went wrong. */
+  reason: 'shallow' | 'failed';
+  since: string;
+}
 
 /** What a team cares about: a product or service, and the assets behind it. */
 /** How people get a project's software: over a network, as a copy (which covers the first too), or none of it matters. */
@@ -345,7 +353,7 @@ export const findings = sqliteTable(
      * rotated, so that does not fix it.
      */
     goneAt: integer('gone_at', { mode: 'timestamp' }),
-    /** Secrets: a scan once found it outside tests and examples. So it was real, and is never put aside again. */
+    /** Secrets: a scan once found it outside tests and examples, or in too many places to tell. So it was real, and is never put aside again. */
     seenOutsideTests: integer('seen_outside_tests', { mode: 'boolean' }),
   },
   (t) => [

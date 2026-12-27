@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { eq, inArray } from 'drizzle-orm';
 import { DB, type Db } from '../db/db.module.js';
-import { assetSources, findings, packages } from '../db/schema.js';
+import { assets, assetSources, findings, packages } from '../db/schema.js';
 import { seenOutsideTests } from './auto-ignore.js';
 import { ignoredBy, ruleFinder } from './ignore-rules.js';
 import { HISTORY_TOOL, type NormalizedFinding, type ScanResults } from './results.js';
@@ -20,7 +20,7 @@ export class FindingsStore {
    * reports are marked fixed. Ignored findings stay ignored, except that "not affected" is
    * a claim about one version: when the package's version changes, the finding opens again. What an
    * ignore rule covers is ignored from the start. A package inventory, if the results carry one,
-   * replaces the asset's.
+   * replaces the asset's. Whether git history could be searched is kept on the asset, for its page to say.
    *
    * A leaked secret that is gone from the code still works until someone rotates it, which no scan can see. So it
    * stays open, with `goneAt`, until a person marks it fixed. One that is only in git history is the same from the
@@ -172,6 +172,12 @@ export class FindingsStore {
         for (let i = 0; i < results.inventory.length; i += 500) {
           tx.insert(packages).values(results.inventory.slice(i, i + 500).map((p) => ({ assetId, ...p }))).run();
         }
+      }
+      if (results.history) {
+        tx.update(assets).set({ historyMissed: null }).where(eq(assets.id, assetId)).run();
+      } else if (results.historyMissed) {
+        const since = tx.select({ missed: assets.historyMissed }).from(assets).where(eq(assets.id, assetId)).get()?.missed?.since ?? at.toISOString();
+        tx.update(assets).set({ historyMissed: { reason: results.historyMissed, since } }).where(eq(assets.id, assetId)).run();
       }
       return { newCves: [...newCves], baseline };
     });

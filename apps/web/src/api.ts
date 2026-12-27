@@ -230,6 +230,8 @@ export interface AssetPage {
   scanning: boolean;
   pullRequests: Array<{ number: number; url: string; newCount: number; fixedCount: number; updatedAt: string }>;
   intelError: string | null;
+  /** Set while the weekly look for secrets in git history does not work: the checkout is not in full, or it went wrong. */
+  historyMissed: { reason: 'shallow' | 'failed'; since: string } | null;
   issues: Issue[];
   autoIgnored: AutoIgnored;
   standing: Standing;

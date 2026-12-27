@@ -202,7 +202,8 @@ export class ScanService implements OnApplicationBootstrap, OnApplicationShutdow
 
     if (release) return void record('ingested', await this.releases.keep(repo, release, run.head_sha, results));
     if (superseded) {
-      if (results.history) this.store.apply(repo.assetId, { completed: [HISTORY_TOOL], failed: [], findings: [], history: results.history }, new Date(run.updated_at), run.id);
+      const { history, historyMissed } = results;
+      if (history || historyMissed) this.store.apply(repo.assetId, { completed: history ? [HISTORY_TOOL] : [], failed: [], findings: [], history, historyMissed }, new Date(run.updated_at), run.id);
       return void record('skipped', results.history ? 'Only its look at git history was used.' : missed(results));
     }
 
