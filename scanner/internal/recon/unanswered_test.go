@@ -3,11 +3,13 @@ package recon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"syscall"
 	"testing"
@@ -101,6 +103,49 @@ func TestWhyHTTPSFailed(t *testing.T) {
 			tc.cfg.PerHostRPS = 200
 			var info HTTPInfo
 			gatherHTTP(context.Background(), tc.host, "http", httpclient.New(tc.cfg), &info)
+			if got := info.Home["https"]; got.Error == "" || got.Failure != tc.want {
+				t.Errorf("got %q for %q, want %q", got.Failure, got.Error, tc.want)
+			}
+		})
+	}
+}
+
+// A firewall that drops port 443 looks like a timeout, but the site has no https all the same.
+func TestPort443DroppedByAFirewall(t *testing.T) {
+	page := httptest.NewServer(http.NotFoundHandler())
+	defer page.Close()
+	toHTTPS := httptest.NewServer(http.RedirectHandler("https://example.com/", http.StatusFound))
+	defer toHTTPS.Close()
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer down.Close()
+	timeout := &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+
+	for name, tc := range map[string]struct {
+		http  *httptest.Server
+		drops int // how many connections to 443 time out before one gets another error
+		want  Failure
+	}{
+		"always":                   {page, 100, FailureAbsent},
+		"once":                     {page, 1, ""},
+		"http leads to https":      {toHTTPS, 100, ""},
+		"http is down too":         {down, 100, ""},
+		"http cannot be connected": {nil, 100, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			left := tc.drops
+			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr == "example.com:80" && tc.http != nil {
+					return new(net.Dialer).DialContext(ctx, network, tc.http.Listener.Addr().String())
+				}
+				if addr == "example.com:443" {
+					if left--; left < 0 {
+						return nil, errors.New("connection reset")
+					}
+				}
+				return nil, fmt.Errorf("dial example.com: %w", timeout)
+			}
+			var info HTTPInfo
+			gatherHTTP(context.Background(), "example.com", "http", httpclient.New(httpclient.Config{PerHostRPS: 200, Dialer: dial}), &info)
 			if got := info.Home["https"]; got.Error == "" || got.Failure != tc.want {
 				t.Errorf("got %q for %q, want %q", got.Failure, got.Error, tc.want)
 			}

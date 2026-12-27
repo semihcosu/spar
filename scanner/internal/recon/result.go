@@ -163,11 +163,11 @@ type ResponseInfo struct {
 }
 
 // Failure is what a failed request proves about https on the site. Empty when
-// it proves nothing: a timeout, a dropped connection, a DNS hiccup.
+// it proves nothing: one timeout, a dropped connection, a DNS hiccup.
 type Failure string
 
 const (
-	FailureAbsent Failure = "absent" // nothing listens there, or it does not speak TLS
+	FailureAbsent Failure = "absent" // nothing listens there, a firewall drops it (see gatherHTTP), or it does not speak TLS
 	FailureTLS    Failure = "tls"    // it speaks TLS, but not to us: a bad certificate, a refused handshake
 )
 

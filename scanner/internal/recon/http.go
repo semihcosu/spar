@@ -63,6 +63,11 @@ func gatherHTTP(ctx context.Context, host string, scheme string, client *httpcli
 		}
 		out.Home[s] = responseInfo(resp)
 	}
+	// Many firewalls drop what they do not allow, so port 443 of a site without
+	// https often times out. Twice, while http answers, is no hiccup.
+	if https := out.Home["https"]; out.Home["http"].Answered() && dropped(ctx, client, https.URL) {
+		https.Failure = FailureAbsent
+	}
 
 	// Fixed paths fetched only against the configured target scheme — that's
 	// the live origin we're auditing.
@@ -75,6 +80,23 @@ func gatherHTTP(ctx context.Context, host string, scheme string, client *httpcli
 		}
 		out.Paths[p] = responseInfo(resp)
 	}
+}
+
+// dropped reports whether connecting to the host of rawurl timed out, and does so again.
+func dropped(ctx context.Context, client *httpclient.Client, rawurl string) bool {
+	first, err := client.Get(ctx, rawurl)
+	return err == nil && connectTimedOut(first) && connectTimedOut(client.Fetch(ctx, rawurl)) && ctx.Err() == nil
+}
+
+func connectTimedOut(r *httpclient.Response) bool {
+	var (
+		network *net.OpError
+		request *url.Error
+	)
+	if errors.As(r.FetchError, &request) && request.URL != r.URL {
+		return false // the site answered, and redirected to what timed out
+	}
+	return errors.As(r.FetchError, &network) && network.Op == "dial" && network.Timeout()
 }
 
 func failureOf(r *httpclient.Response) Failure {
