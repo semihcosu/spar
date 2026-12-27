@@ -61,7 +61,7 @@ func cut(s string, n int) string {
 // secretName is what counts as the name of a secret, for the whole scanner. It
 // goes by whole parts of a name: api_key and apiKey, not keyword or author.
 // The server has the same words in apps/server/src/pentest/nuclei-output.ts
-// (SECRET_PART): keep them alike.
+// (SECRET_PART), where a test compares the two.
 const secretName = `\b(?:[\w.$-]*(?:password|passwd|passphrase|pwd|secret|token|credential|cookie|session|sessid|sessionid|signature|authorization|extraheader|(?:api|access|auth|app|client|private|secret|master|encryption|signing|license)key|(?:db|user|smtp|mail|ftp|admin)pass)` +
 	`|(?:[\w.$-]*[_.$-])?(?:pass|key|auth|salt|dsn|sid|sig|jwt)` +
 	`|[\w.$-]*[a-z0-9](?-i:Pass|Key|Auth|Salt|Dsn|Sid|Sig|Jwt))` +
